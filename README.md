@@ -85,9 +85,6 @@ An Android video browser, Media3 player, and **on-device AI dual-subtitle studio
 
 # Run unit tests
 ./gradlew :app:testDebugUnitTest
-
-# Full verification pipeline (JS syntax, -Werror compile, tests, APK, DEX guard)
-./scripts/verify.sh
 ```
 
 > Kotlin warnings are treated as errors (`allWarningsAsErrors = true`).
