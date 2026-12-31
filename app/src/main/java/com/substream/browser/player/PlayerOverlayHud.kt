@@ -3,13 +3,17 @@ package com.substream.browser.player
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AspectRatio
@@ -109,6 +113,7 @@ internal fun BoxScope.PlayerOverlayHud(
 
     if (!showOverlayHud || isScreenLocked || isInPipMode) return
 
+    val insetMod = if (isFullscreen) Modifier.safeDrawingPadding() else Modifier
     val rootView = LocalView.current
     PlayerOverlayQuickBar(
         expanded = quickBarExpanded,
@@ -160,6 +165,7 @@ internal fun BoxScope.PlayerOverlayHud(
         },
         modifier = Modifier
             .align(Alignment.TopStart)
+            .then(insetMod)
             .padding(top = if (isFullscreen) 44.dp else 8.dp),
     )
 
@@ -174,6 +180,7 @@ internal fun BoxScope.PlayerOverlayHud(
             color = if (safeToWatch) Color(0xFF4ADE80) else Color(0xFFFACC15),
             modifier = Modifier
                 .align(Alignment.TopStart)
+                .then(insetMod)
                 .padding(8.dp)
                 .background(Color(0x99000000), RoundedCornerShape(8.dp))
                 .padding(horizontal = 8.dp, vertical = 4.dp),
@@ -183,8 +190,10 @@ internal fun BoxScope.PlayerOverlayHud(
     Row(
         modifier = Modifier
             .align(Alignment.TopEnd)
-            .padding(8.dp)
-            .background(Color(0x88000000), RoundedCornerShape(10.dp)),
+            .then(insetMod)
+            .padding(start = 52.dp, top = 8.dp, end = 8.dp)
+            .background(Color(0x88000000), RoundedCornerShape(10.dp))
+            .horizontalScroll(rememberScrollState()),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IconButton(onClick = onCycleScaleMode) {
@@ -242,6 +251,7 @@ internal fun BoxScope.PlayerOverlayHud(
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .background(Color(0x99000000))
+                .displayCutoutPadding()
                 .padding(horizontal = 16.dp, vertical = 6.dp),
         ) {
             if (durationMs > 0L) {

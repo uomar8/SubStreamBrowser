@@ -499,8 +499,9 @@ fun PlayerScreen(
         if (isFullscreen && showOverlayHud && isPlaying) { delay(3500); showOverlayHud = false }
     }
 
-    // Exit screen lock & reset pinch-to-zoom automatically if leaving fullscreen
-    LaunchedEffect(isFullscreen) { if (!isFullscreen) { isScreenLocked = false; videoZoom = 1f } }
+    // Exit screen lock, reset pinch-to-zoom, and restore HUD when leaving fullscreen
+    LaunchedEffect(isFullscreen) { if (!isFullscreen) { isScreenLocked = false; videoZoom = 1f; showOverlayHud = true } }
+    LaunchedEffect(playerSnap.loadedVideoId) { if (playerSnap.loadedVideoId != null) showOverlayHud = true }
 
     // Clear double-tap / gesture feedback pill shortly after appearing
     LaunchedEffect(seekFeedback) { if (seekFeedback != null) { delay(800); seekFeedback = null } }
