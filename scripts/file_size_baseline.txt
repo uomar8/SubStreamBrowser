@@ -1,0 +1,4 @@
+app/src/main/java/com/substream/browser/MainActivity.kt 602
+app/src/main/java/com/substream/browser/browser/GeckoBrowserManager.kt 675
+app/src/main/java/com/substream/browser/player/PlayerScreen.kt 875
+app/src/main/java/com/substream/browser/player/PlayerEngine.kt 635

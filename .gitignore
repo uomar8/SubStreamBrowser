@@ -1,0 +1,34 @@
+# Gradle & Android Studio
+.gradle/
+build/
+app/build/
+.kotlin/
+.idea/
+*.iml
+captures/
+.externalNativeBuild/
+.cxx/
+local.properties
+
+# Binaries & Signing Keys
+*.apk
+*.aab
+*.ap_
+*.dex
+*.jks
+*.keystore
+*.p12
+*.pem
+*.key
+keystore.properties
+
+# Secrets & Environment
+.env
+.env.*
+google-services.json
+
+# Debug dumps & OS files
+substream_debug_report*.txt
+*.log
+.DS_Store
+Thumbs.db
