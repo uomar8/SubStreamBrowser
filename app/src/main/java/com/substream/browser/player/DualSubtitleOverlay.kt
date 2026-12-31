@@ -14,6 +14,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -49,8 +50,10 @@ fun DualSubtitleOverlay(
         null
     }
 
-    val origSize = if (isCompactPip) 10f else settings.originalFontSizeSp
-    val transSize = if (isCompactPip) 12f else settings.subtitleFontSizeSp
+    val config = LocalConfiguration.current
+    val screenScale = (config.screenWidthDp / 420f).coerceIn(0.90f, 1.50f)
+    val origSize = if (isCompactPip) 10f else (settings.originalFontSizeSp * screenScale).coerceIn(10f, 44f)
+    val transSize = if (isCompactPip) 12f else (settings.subtitleFontSizeSp * screenScale).coerceIn(12f, 52f)
 
     val maxOverlayLines = if (isCompactPip) 2 else 3
     val renderOriginal: @Composable () -> Unit = {
@@ -95,11 +98,11 @@ fun DualSubtitleOverlay(
         }
     }
 
-    val isWideScreen = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 600
+    val isWideScreen = config.screenWidthDp >= 600
     val hOuterPad = if (isCompactPip) 6.dp else if (isWideScreen) 28.dp else 12.dp
     Column(
         modifier = modifier
-            .widthIn(max = 720.dp)
+            .widthIn(max = if (isWideScreen) 900.dp else 720.dp)
             .padding(
                 start = hOuterPad,
                 end = hOuterPad,

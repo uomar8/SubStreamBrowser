@@ -13,8 +13,8 @@ android {
         minSdk = 26
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         targetSdk = 36
-        versionCode = 146
-        versionName = "2.7.5"
+        versionCode = 147
+        versionName = "2.7.6"
 
         ndk {
             // Single modern arm64-v8a ABI cuts APK size nearly in half for real Android phones

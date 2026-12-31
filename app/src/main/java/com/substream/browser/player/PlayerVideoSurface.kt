@@ -14,12 +14,13 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.widthIn
@@ -34,8 +35,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.positionChanged
@@ -114,21 +117,24 @@ internal fun PlayerVideoSurfaceBox(
     val minVertRangePx = with(density) { 220.dp.toPx() }
     val maxVertRangePx = with(density) { 360.dp.toPx() }
 
-    val videoBoxModifier = if (expandedVideo) {
-        Modifier.fillMaxSize().background(Color.Black)
-    } else {
-        Modifier.fillMaxWidth().heightIn(max = maxInlineVideoHeight).aspectRatio(16f / 9f).background(Color.Black)
-    }
-
     val latestVideoZoom by rememberUpdatedState(videoZoom)
     val latestDurationMs by rememberUpdatedState(durationMs)
     val latestOnVideoZoomChange by rememberUpdatedState(onVideoZoomChange)
     val latestOnSeekFeedback by rememberUpdatedState(onSeekFeedback)
     val latestPlaybackSpeed by rememberUpdatedState(playbackSpeed)
 
-    Box(
-        modifier = videoBoxModifier
-            .pointerInput(exoPlayer, isScreenLocked, isFullscreen, isLargeScreen) {
+    val outerWrapperMod = if (expandedVideo) Modifier.fillMaxSize() else Modifier.fillMaxWidth()
+    BoxWithConstraints(modifier = outerWrapperMod) {
+        val exactInlineHeight = (maxWidth * (9f / 16f)).coerceAtMost(maxInlineVideoHeight)
+        val videoBoxModifier = if (expandedVideo) {
+            Modifier.fillMaxSize().clipToBounds().background(Color.Black)
+        } else {
+            Modifier.fillMaxWidth().height(exactInlineHeight).clipToBounds().background(Color.Black)
+        }
+
+        Box(
+            modifier = videoBoxModifier
+                .pointerInput(exoPlayer, isScreenLocked, isFullscreen, isLargeScreen) {
                 var holding2x = false
                 var prevSpeed = 1.0f
                 detectTapGestures(
@@ -275,18 +281,39 @@ internal fun PlayerVideoSurfaceBox(
             },
     ) {
         val ratio = videoScaleMode.forcedRatio
-        ContentFrame(
-            player = exoPlayer,
-            modifier = Modifier
-                .align(Alignment.Center)
-                .let { m -> if (ratio != null) m.aspectRatio(ratio) else m.fillMaxSize() }
-                .graphicsLayer {
+        val vSize = exoPlayer.videoSize
+        val naturalRatio = if (vSize.width > 0 && vSize.height > 0) {
+            ((vSize.width * vSize.pixelWidthHeightRatio) / vSize.height.toFloat()).coerceIn(0.4f, 4f)
+        } else {
+            16f / 9f
+        }
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val boxRatio = if (maxHeight.value > 0f) maxWidth.value / maxHeight.value else 16f / 9f
+            val targetRatio = ratio ?: naturalRatio
+            val frameMod = if (videoScaleMode == VideoScaleMode.FIT && ratio == null) {
+                Modifier
+                    .align(Alignment.Center)
+                    .aspectRatio(targetRatio, matchHeightConstraintsFirst = boxRatio > targetRatio)
+            } else if (ratio != null) {
+                Modifier
+                    .align(Alignment.Center)
+                    .aspectRatio(ratio, matchHeightConstraintsFirst = boxRatio > ratio)
+            } else {
+                Modifier
+                    .align(Alignment.Center)
+                    .fillMaxSize()
+            }
+            ContentFrame(
+                player = exoPlayer,
+                modifier = frameMod.graphicsLayer {
                     scaleX = videoZoom
                     scaleY = videoZoom
+                    clip = true
                 },
-            surfaceType = SURFACE_TYPE_TEXTURE_VIEW,
-            contentScale = videoScaleMode.scale,
-        )
+                surfaceType = SURFACE_TYPE_TEXTURE_VIEW,
+                contentScale = videoScaleMode.scale,
+            )
+        }
 
         if (nightModeEnabled) {
             Box(modifier = Modifier.fillMaxSize().background(Color(0x521F0F00)))
@@ -375,7 +402,7 @@ internal fun PlayerVideoSurfaceBox(
                 isCompactPip = isInPipMode,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = if (showOverlayHud && !isScreenLocked && isFullscreen && !isInPipMode) (80f * hudScale).dp else 0.dp),
+                    .padding(bottom = if (showOverlayHud && !isScreenLocked && isFullscreen && !isInPipMode) (104f * hudScale).dp else 0.dp),
             )
         }
 
@@ -406,7 +433,10 @@ internal fun PlayerVideoSurfaceBox(
             )
         }
 
-        overlayContent()
+        Box(modifier = Modifier.fillMaxSize().zIndex(2f)) {
+            overlayContent()
+        }
+        }
     }
 }
 

@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Forward10
+import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay10
@@ -47,6 +48,7 @@ internal fun PlayerPortraitControls(
     playbackSpeed: Float,
     sleepTimerRemainingSec: Int,
     onSeekFeedback: (String) -> Unit,
+    onEnterFullscreen: () -> Unit,
 ) {
     var portraitScrubPosMs by remember { mutableStateOf<Long?>(null) }
     Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
@@ -120,22 +122,33 @@ internal fun PlayerPortraitControls(
                     Text("+85s", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                 }
             }
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.secondaryContainer,
-                modifier = Modifier.clickable {
-                    val speeds = listOf(1.0f, 1.25f, 1.5f, 2.0f)
-                    val next = speeds.firstOrNull { it > playbackSpeed + 0.05f } ?: speeds.first()
-                    playerEngine.setPlaybackSpeed(next)
-                },
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                Text(
-                    text = "${playbackSpeed}x",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                )
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    modifier = Modifier.clickable {
+                        val speeds = listOf(1.0f, 1.25f, 1.5f, 2.0f)
+                        val next = speeds.firstOrNull { it > playbackSpeed + 0.05f } ?: speeds.first()
+                        playerEngine.setPlaybackSpeed(next)
+                    },
+                ) {
+                    Text(
+                        text = "${playbackSpeed}x",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    )
+                }
+                IconButton(onClick = onEnterFullscreen) {
+                    Icon(
+                        imageVector = Icons.Default.Fullscreen,
+                        contentDescription = "Fullscreen",
+                    )
+                }
             }
         }
     }

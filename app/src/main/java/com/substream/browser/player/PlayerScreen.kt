@@ -647,6 +647,7 @@ fun PlayerScreen(
             playbackSpeed = playbackSpeed,
             sleepTimerRemainingSec = sleepTimerRemainingSec,
             onSeekFeedback = { seekFeedback = it },
+            onEnterFullscreen = { onToggleFullscreen(true) },
         )
 
         // 2-Tab Portrait Layout: Controls vs full-height synced Subtitles list
