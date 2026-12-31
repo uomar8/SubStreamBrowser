@@ -11,8 +11,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -44,6 +46,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -115,132 +118,138 @@ internal fun BoxScope.PlayerOverlayHud(
 
     val insetMod = if (isFullscreen) Modifier.safeDrawingPadding() else Modifier
     val rootView = LocalView.current
-    PlayerOverlayQuickBar(
-        expanded = quickBarExpanded,
-        onToggleExpand = onToggleQuickBar,
-        isLocked = isScreenLocked,
-        onToggleLock = {
-            onScreenLockedChange(true)
-            onShowOverlayHudChange(false)
-            Toast.makeText(context, "Screen locked", Toast.LENGTH_SHORT).show()
-        },
-        abStartMs = abStartMs,
-        abEndMs = abEndMs,
-        onTapAbRepeat = {
-            when {
-                abStartMs == null -> {
-                    onSetAbLoop(currentPosMs, null)
-                    Toast.makeText(context, "A-B loop start set", Toast.LENGTH_SHORT).show()
-                }
-                abEndMs == null -> {
-                    if (currentPosMs > abStartMs + 500L) {
-                        onSetAbLoop(abStartMs, currentPosMs)
-                        Toast.makeText(context, "A-B loop active", Toast.LENGTH_SHORT).show()
-                    } else {
-                        onSetAbLoop(null, null)
-                    }
-                }
-                else -> {
-                    onSetAbLoop(null, null)
-                    Toast.makeText(context, "A-B loop cleared", Toast.LENGTH_SHORT).show()
-                }
-            }
-        },
-        isSwDecoder = isSwDecoder,
-        onToggleDecoder = onToggleDecoder,
-        nightMode = nightModeEnabled,
-        onToggleNightMode = onToggleNightMode,
-        isMuted = isAudioMuted,
-        onToggleMute = onToggleMute,
-        fastSeek = fastSeekEnabled,
-        onToggleFastSeek = {
-            onToggleFastSeek()
-            exoPlayer.setSeekParameters(if (!fastSeekEnabled) SeekParameters.CLOSEST_SYNC else SeekParameters.DEFAULT)
-        },
-        onScreenshot = {
-            val tv = PlayerFrameCapture.findTextureView(rootView)
-            PlayerFrameCapture.captureToPictures(context, tv, pageTitle)
-                .onSuccess { Toast.makeText(context, "Saved $it", Toast.LENGTH_SHORT).show() }
-                .onFailure { Toast.makeText(context, "Screenshot failed: ${it.message}", Toast.LENGTH_SHORT).show() }
-        },
-        modifier = Modifier
-            .align(Alignment.TopStart)
-            .then(insetMod)
-            .padding(top = if (isFullscreen) 44.dp else 8.dp),
-    )
-
-    if (isFullscreen && loadedVideoId != null) {
-        val aheadSec = (bufferedAheadMs / 1000L).coerceAtLeast(0L)
-        val safeToWatch = aheadSec >= 15L
-        val bufLabel = if (aheadSec >= 60L) "Buffer +${aheadSec / 60}m ${aheadSec % 60}s" else "Buffer +${aheadSec}s"
-        Text(
-            text = if (isBuffering) "Loading... ($bufLabel)" else bufLabel,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = if (safeToWatch) Color(0xFF4ADE80) else Color(0xFFFACC15),
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .then(insetMod)
-                .padding(8.dp)
-                .background(Color(0x99000000), RoundedCornerShape(8.dp))
-                .padding(horizontal = 8.dp, vertical = 4.dp),
-        )
-    }
-
     Row(
         modifier = Modifier
-            .align(Alignment.TopEnd)
+            .align(Alignment.TopCenter)
+            .fillMaxWidth()
             .then(insetMod)
-            .padding(start = 52.dp, top = 8.dp, end = 8.dp)
-            .background(Color(0x88000000), RoundedCornerShape(10.dp))
-            .horizontalScroll(rememberScrollState()),
-        verticalAlignment = Alignment.CenterVertically,
+            .padding(horizontal = 8.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.Top,
     ) {
-        IconButton(onClick = onCycleScaleMode) {
-            Icon(Icons.Default.AspectRatio, contentDescription = "Aspect Ratio", tint = Color.White)
-        }
-        IconButton(onClick = onShowQualitySheet) {
-            Icon(Icons.Default.HighQuality, contentDescription = "Quality & Audio", tint = Color.White)
-        }
-        Box {
-            IconButton(onClick = { onShowSpeedMenuChange(true) }) {
-                Icon(Icons.Default.Speed, contentDescription = "Playback Speed", tint = Color.White)
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (isFullscreen && loadedVideoId != null) {
+                val aheadSec = (bufferedAheadMs / 1000L).coerceAtLeast(0L)
+                val safeToWatch = aheadSec >= 15L
+                val bufLabel = if (aheadSec >= 60L) "Buffer +${aheadSec / 60}m ${aheadSec % 60}s" else "Buffer +${aheadSec}s"
+                Text(
+                    text = if (isBuffering) "Loading... ($bufLabel)" else bufLabel,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (safeToWatch) Color(0xFF4ADE80) else Color(0xFFFACC15),
+                    modifier = Modifier
+                        .background(Color(0x99000000), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                )
             }
-            DropdownMenu(expanded = showSpeedMenu, onDismissRequest = { onShowSpeedMenuChange(false) }) {
-                PLAYBACK_SPEEDS.forEach { spd ->
-                    DropdownMenuItem(
-                        text = { Text("${spd}x${if (spd == playbackSpeed) " ✓" else ""}") },
-                        onClick = {
-                            playerEngine.setPlaybackSpeed(spd)
-                            onShowSpeedMenuChange(false)
-                        },
-                    )
-                }
-            }
-        }
-        IconButton(onClick = onShowToolsSheet) {
-            Icon(Icons.Default.Tune, contentDescription = "Player Tools", tint = Color.White)
-        }
-        if (isFullscreen) {
-            IconButton(
-                onClick = {
+            PlayerOverlayQuickBar(
+                expanded = quickBarExpanded,
+                onToggleExpand = onToggleQuickBar,
+                isLocked = isScreenLocked,
+                onToggleLock = {
                     onScreenLockedChange(true)
                     onShowOverlayHudChange(false)
                     Toast.makeText(context, "Screen locked", Toast.LENGTH_SHORT).show()
                 },
-            ) {
-                Icon(Icons.Default.Lock, contentDescription = "Lock Screen", tint = Color.White)
-            }
-        }
-        IconButton(onClick = onEnterPip) {
-            Icon(Icons.Default.PictureInPictureAlt, contentDescription = "Picture-in-Picture", tint = Color.White)
-        }
-        IconButton(onClick = { onToggleFullscreen(!isFullscreen) }) {
-            Icon(
-                imageVector = if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
-                contentDescription = "Fullscreen",
-                tint = Color.White,
+                abStartMs = abStartMs,
+                abEndMs = abEndMs,
+                onTapAbRepeat = {
+                    when {
+                        abStartMs == null -> {
+                            onSetAbLoop(currentPosMs, null)
+                            Toast.makeText(context, "A-B loop start set", Toast.LENGTH_SHORT).show()
+                        }
+                        abEndMs == null -> {
+                            if (currentPosMs > abStartMs + 500L) {
+                                onSetAbLoop(abStartMs, currentPosMs)
+                                Toast.makeText(context, "A-B loop active", Toast.LENGTH_SHORT).show()
+                            } else {
+                                onSetAbLoop(null, null)
+                            }
+                        }
+                        else -> {
+                            onSetAbLoop(null, null)
+                            Toast.makeText(context, "A-B loop cleared", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                },
+                isSwDecoder = isSwDecoder,
+                onToggleDecoder = onToggleDecoder,
+                nightMode = nightModeEnabled,
+                onToggleNightMode = onToggleNightMode,
+                isMuted = isAudioMuted,
+                onToggleMute = onToggleMute,
+                fastSeek = fastSeekEnabled,
+                onToggleFastSeek = {
+                    onToggleFastSeek()
+                    exoPlayer.setSeekParameters(if (!fastSeekEnabled) SeekParameters.CLOSEST_SYNC else SeekParameters.DEFAULT)
+                },
+                onScreenshot = {
+                    val tv = PlayerFrameCapture.findTextureView(rootView)
+                    PlayerFrameCapture.captureToPictures(context, tv, pageTitle)
+                        .onSuccess { Toast.makeText(context, "Saved $it", Toast.LENGTH_SHORT).show() }
+                        .onFailure { Toast.makeText(context, "Screenshot failed: ${it.message}", Toast.LENGTH_SHORT).show() }
+                },
             )
+        }
+
+        val maxActionRowWidth = (LocalConfiguration.current.screenWidthDp - 72).coerceAtLeast(180).dp
+        Row(
+            modifier = Modifier
+                .widthIn(max = maxActionRowWidth)
+                .background(Color(0x88000000), RoundedCornerShape(10.dp))
+                .horizontalScroll(rememberScrollState()),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onCycleScaleMode) {
+                Icon(Icons.Default.AspectRatio, contentDescription = "Aspect Ratio", tint = Color.White)
+            }
+            IconButton(onClick = onShowQualitySheet) {
+                Icon(Icons.Default.HighQuality, contentDescription = "Quality & Audio", tint = Color.White)
+            }
+            Box {
+                IconButton(onClick = { onShowSpeedMenuChange(true) }) {
+                    Icon(Icons.Default.Speed, contentDescription = "Playback Speed", tint = Color.White)
+                }
+                DropdownMenu(expanded = showSpeedMenu, onDismissRequest = { onShowSpeedMenuChange(false) }) {
+                    PLAYBACK_SPEEDS.forEach { spd ->
+                        DropdownMenuItem(
+                            text = { Text("${spd}x${if (spd == playbackSpeed) " ✓" else ""}") },
+                            onClick = {
+                                playerEngine.setPlaybackSpeed(spd)
+                                onShowSpeedMenuChange(false)
+                            },
+                        )
+                    }
+                }
+            }
+            IconButton(onClick = onShowToolsSheet) {
+                Icon(Icons.Default.Tune, contentDescription = "Player Tools", tint = Color.White)
+            }
+            if (isFullscreen) {
+                IconButton(
+                    onClick = {
+                        onScreenLockedChange(true)
+                        onShowOverlayHudChange(false)
+                        Toast.makeText(context, "Screen locked", Toast.LENGTH_SHORT).show()
+                    },
+                ) {
+                    Icon(Icons.Default.Lock, contentDescription = "Lock Screen", tint = Color.White)
+                }
+            }
+            IconButton(onClick = onEnterPip) {
+                Icon(Icons.Default.PictureInPictureAlt, contentDescription = "Picture-in-Picture", tint = Color.White)
+            }
+            IconButton(onClick = { onToggleFullscreen(!isFullscreen) }) {
+                Icon(
+                    imageVector = if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                    contentDescription = "Fullscreen",
+                    tint = Color.White,
+                )
+            }
         }
     }
 
@@ -252,6 +261,7 @@ internal fun BoxScope.PlayerOverlayHud(
                 .fillMaxWidth()
                 .background(Color(0x99000000))
                 .displayCutoutPadding()
+                .navigationBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 6.dp),
         ) {
             if (durationMs > 0L) {

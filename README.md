@@ -2,7 +2,7 @@
 
 An Android video browser, Media3 player, and **on-device AI dual-subtitle studio** built with Kotlin, Jetpack Compose, and Mozilla GeckoView.
 
-**Latest version:** `v2.7.4` (`arm64-v8a` · Android 8.0+ / API 26–36)
+**Latest version:** `v2.7.5` (`arm64-v8a` · Android 8.0+ / API 26–36)
 
 ---
 

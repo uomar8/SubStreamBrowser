@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
@@ -328,13 +329,16 @@ internal fun PlayerVideoSurfaceBox(
         LaunchedEffect(resumedFromMs) {
             if (resumedFromMs != null) { delay(8000); onClearResumedFrom() }
         }
+        val hudInsetMod = if (isFullscreen) Modifier.safeDrawingPadding() else Modifier
+        val hudScale = config.fontScale.coerceIn(1f, 1.8f)
         if (resumedFromMs != null && !isInPipMode) {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(10.dp)
+                    .align(Alignment.TopCenter)
+                    .then(hudInsetMod)
+                    .padding(top = if (isFullscreen && showOverlayHud) (92f * hudScale).dp else if (showOverlayHud) (58f * hudScale).dp else 10.dp)
                     .background(Color(0xCC0B0F17), RoundedCornerShape(18.dp))
                     .padding(horizontal = 12.dp, vertical = 6.dp),
             ) {
@@ -361,7 +365,6 @@ internal fun PlayerVideoSurfaceBox(
             )
         }
 
-        val hudScale = config.fontScale.coerceIn(1f, 1.8f)
         if (showSubtitles && displayMode != SubtitleDisplayMode.OFF) {
             DualSubtitleOverlay(
                 originalText = originalSubText,
@@ -391,7 +394,15 @@ internal fun PlayerVideoSurfaceBox(
                 onDismiss = onDismissDebugHud,
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .padding(start = 8.dp, top = if (isFullscreen && showOverlayHud) (44f * hudScale).dp else 8.dp),
+                    .then(hudInsetMod)
+                    .padding(
+                        start = 8.dp,
+                        top = when {
+                            isFullscreen && showOverlayHud -> (92f * hudScale).dp
+                            showOverlayHud -> (58f * hudScale).dp
+                            else -> 8.dp
+                        },
+                    ),
             )
         }
 
