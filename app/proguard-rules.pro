@@ -30,17 +30,35 @@
 }
 
 # Whisper.cpp JNI
+-keepclasseswithmembernames class * {
+    native <methods>;
+}
+-keep class com.substream.browser.subtitle.WhisperLib** { *; }
+-keep class com.whispercpp.** { *; }
 -keep class dev.ffmpegkit.** { *; }
 -dontwarn dev.ffmpegkit.**
 
 # LiteRT-LM JNI
 -keep class com.google.ai.edge.litertlm.** { *; }
+-keepclassmembers class com.google.ai.edge.litertlm.** { *; }
 -dontwarn com.google.ai.edge.litertlm.**
 
 # libtorrent4j SWIG JNI
 -keep class org.libtorrent4j.** { *; }
+-keepclassmembers class org.libtorrent4j.** { *; }
 -dontwarn org.libtorrent4j.**
 
 # OkHttp
 -dontwarn okhttp3.**
 -dontwarn okio.**
+
+# Google Cast & Play Services (official android_sender setup rules)
+-keep public class com.google.android.gms.common.internal.safeparcel.SafeParcelable { public static final *** NULL; }
+-keepnames class * implements android.os.Parcelable
+-keepclassmembers class * implements android.os.Parcelable { public static final *** CREATOR; }
+-keep @interface com.google.android.gms.common.annotation.KeepName
+-keepnames @com.google.android.gms.common.annotation.KeepName class *
+-keepclassmembernames class * { @com.google.android.gms.common.annotation.KeepName *; }
+-keep @interface com.google.android.gms.common.util.DynamiteApi
+-keep public @com.google.android.gms.common.util.DynamiteApi class * { public <fields>; public <methods>; }
+-dontwarn android.security.NetworkSecurityPolicy

@@ -131,7 +131,7 @@ class PlayerEngine(
     private var lastNotifUpdateMs = 0L
     private val progressHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val progressTick: Runnable = Runnable { pollProgress(); syncProgressTicker() }
-    private fun syncProgressTicker() { progressHandler.removeCallbacks(progressTick); if (exoPlayer.isPlaying || exoPlayer.playbackState == Player.STATE_BUFFERING) progressHandler.postDelayed(progressTick, 250L) }
+    private fun syncProgressTicker() { progressHandler.removeCallbacks(progressTick); if (exoPlayer.isPlaying) progressHandler.postDelayed(progressTick, 100L) else if (exoPlayer.playbackState == Player.STATE_BUFFERING) progressHandler.postDelayed(progressTick, 250L) }
     private var loadStartWallMs = 0L
     private var timeToFirstFrameMs = 0L
     private var rebufferStartWallMs = 0L
@@ -143,6 +143,8 @@ class PlayerEngine(
     @Volatile private var dynamicMaxBufferSec: Int = 180
     @Volatile private var dynamicBackBufferSec: Int = 30
     @Volatile private var dynamicResumeThresholdSec: Int = 5
+    @Volatile private var mediaCacheLimitMb: Int = -1
+    @Volatile private var released = false
     @Volatile private var loadedCompanionAudioUrl: String? = null
     private val bandwidthMeter = androidx.media3.exoplayer.upstream.DefaultBandwidthMeter.Builder(appContext).build()
 
@@ -166,20 +168,9 @@ class PlayerEngine(
         if (preferSoftwareVideoDecoder && mimeType.startsWith("video/")) infos.sortedByDescending { it.softwareOnly } else infos
     }
 
-    @Volatile var onWhisperAudioWindow: ((ShortArray, Long) -> Unit)? = null
     @Volatile var ocrEnabled: Boolean = false
     @Volatile var onBitmapSubtitleCue: ((android.graphics.Bitmap) -> Unit)? = null
     fun setLiveEmbeddedCue(text: String?) { _snapshot.update { it.copy(liveEmbeddedCue = text) } }
-
-    val whisperAudioTap = com.substream.browser.subtitle.WhisperAudioTapProcessor(
-        getCurrentPositionMs = { _snapshot.value.currentPosMs },
-        onPcmWindowReady = { pcm, startMs -> onWhisperAudioWindow?.invoke(pcm, startMs) },
-    )
-
-    fun setWhisperAudioTapEnabled(enabled: Boolean) {
-        whisperAudioTap.enabled.set(enabled)
-        if (!enabled) whisperAudioTap.resetBuffer()
-    }
 
     private val renderersFactory = object : DefaultRenderersFactory(appContext) {
         // AI-NOTE: setEnableAudioTrackPlaybackParams is deprecated in Media3 but still required here; the build fails on new warnings.
@@ -192,7 +183,6 @@ class PlayerEngine(
             return androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
                 .setEnableFloatOutput(enableFloatOutput)
                 .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-                .setAudioProcessors(arrayOf(whisperAudioTap))
                 .build()
         }
     }
@@ -218,9 +208,9 @@ class PlayerEngine(
             val now = SystemClock.elapsedRealtime()
             if (buffering && hasReachedReadyForCurrentVideo && rebufferStartWallMs == 0L) {
                 rebufferStartWallMs = now
-                rebufferCount++
             } else if (!buffering && rebufferStartWallMs > 0L) {
-                totalRebufferMs += (now - rebufferStartWallMs).coerceAtLeast(0L)
+                val dur = (now - rebufferStartWallMs).coerceAtLeast(0L)
+                if (dur >= 50L) { rebufferCount++; totalRebufferMs += dur }
                 rebufferStartWallMs = 0L
             }
             _snapshot.update { it.copy(isBuffering = buffering) }
@@ -229,7 +219,8 @@ class PlayerEngine(
                     timeToFirstFrameMs = (now - loadStartWallMs).coerceAtLeast(0L)
                 }
                 val size = exoPlayer.videoSize
-                repository.logDebug(if (!hasReachedReadyForCurrentVideo) "PLAYER_READY: ${size.width}x${size.height} dur=${exoPlayer.duration}ms load=${timeToFirstFrameMs}ms" else "PLAYER_RESUME: pos=${exoPlayer.currentPosition / 1000}s rebuf=${rebufferCount}x/${totalRebufferMs}ms")  // AI-NOTE: READY once per load; later stall/seek resumes log PLAYER_RESUME
+                val msg = "${size.width}x${size.height} dur=${exoPlayer.duration}ms load=${timeToFirstFrameMs}ms"
+                if (!hasReachedReadyForCurrentVideo) { val z = size.width == 0 || size.height == 0; if (z) com.substream.browser.model.AiTrace.log("PLAYER_READY_ERR", msg) else { repository.logDebug("PLAYER_READY: $msg"); com.substream.browser.model.AiTrace.recordEvent("EX", "PLAYER_READY", durMs = timeToFirstFrameMs, kv = msg); com.substream.browser.data.RuntimeHealthTracker.logMilestone("after_player_ready", appContext) } } else repository.logDebug("PLAYER_RESUME: pos=${exoPlayer.currentPosition / 1000}s rebuf=${rebufferCount}x/${totalRebufferMs}ms")
                 hasReachedReadyForCurrentVideo = true
                 applyAudioBoost(_snapshot.value.audioBoostPercent)
                 applyEqPreset(_snapshot.value.eqPreset)
@@ -312,7 +303,10 @@ class PlayerEngine(
         }
     }
 
+    private val castBridge = CastPlaybackBridge(appContext, exoPlayer)
+    val isRemoteCasting: StateFlow<Boolean> = castBridge.isRemoteCasting
     private var mediaSession: MediaSession? = null
+    fun activeMediaSession(): MediaSession? = mediaSession
     private var eventLogger: androidx.media3.exoplayer.util.EventLogger? = null
     @Volatile private var showDebugHud: Boolean = false
     fun setEventLoggerEnabled(enabled: Boolean) {
@@ -325,13 +319,9 @@ class PlayerEngine(
         exoPlayer.addListener(listener)
         exoPlayer.addAnalyticsListener(analyticsListener)
         mediaSession = runCatching {
-            MediaSession.Builder(appContext, exoPlayer)
-                .setId("substream_session_${System.identityHashCode(this)}")
-                .build()
+            MediaSession.Builder(appContext, castBridge.activePlayer).setId("substream_session_${System.identityHashCode(this)}").build()
         }.getOrNull()
-        BackgroundBufferService.onStopRequested = {
-            stopPlaybackAndBuffering()
-        }
+        BackgroundBufferService.onStopRequested = { stopPlaybackAndBuffering() }
     }
 
     fun loadVideoIfNeeded(video: VideoStream, startPosMs: Long, autoPlay: Boolean = true) {
@@ -339,9 +329,17 @@ class PlayerEngine(
         loadVideo(video, startPosMs, autoPlay)
     }
 
+    private fun isLoopbackUrl(url: String): Boolean = runCatching {
+        val h = java.net.URI(url).host?.lowercase() ?: return false
+        h in setOf("127.0.0.1", "localhost", "::1", "[::1]")
+    }.getOrDefault(false)
+
     fun loadVideo(video: VideoStream, startPosMs: Long = 0L, autoPlay: Boolean = true) {
+        com.substream.browser.model.AiTrace.checkResurrection("PLAYER_LOAD", "autoPlay=$autoPlay")
         loadedCompanionAudioUrl = video.companionAudioUrl
-        com.substream.browser.model.AiTrace.resetSession(); repository.logDebug("PLAYER_LOAD: ${video.streamType} ${video.url} audio=${video.companionAudioUrl != null}")
+        val isLoopback = isLoopbackUrl(video.url)
+        if (!isLoopback) com.substream.browser.model.AiTrace.nextSessionId()
+        com.substream.browser.model.AiTrace.resetSession(); repository.logDebug("PLAYER_LOAD: ${video.streamType} ${video.url} sepAudio=${video.companionAudioUrl != null}")
         hasReachedReadyForCurrentVideo = false
         loadStartWallMs = SystemClock.elapsedRealtime()
         timeToFirstFrameMs = 0L
@@ -372,7 +370,7 @@ class PlayerEngine(
             }
             val okHttpFactory = OkHttpDataSource.Factory(httpClient)
                 .setDefaultRequestProperties(headers)
-            val isLocalProxy = video.url.startsWith("http://127.0.0.1")
+            val isLocalProxy = isLoopbackUrl(video.url) || video.streamType == "torrent"
             var loggedStrip = false
             var loggedUnknown = false
             val tsSafeHttpFactory = if (isLocalProxy) okHttpFactory else TsSyncStrippingDataSource.Factory(
@@ -437,7 +435,6 @@ class PlayerEngine(
 
     fun pollProgress() {
         val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
-        if (whisperAudioTap.enabled.get()) whisperAudioTap.lastKnownPositionMs = pos
         val buf = exoPlayer.bufferedPosition.coerceAtLeast(pos)
         val dur = exoPlayer.duration.coerceAtLeast(0L)
         val cur = _snapshot.value
@@ -476,12 +473,20 @@ class PlayerEngine(
     }
 
     fun setLoadedSubtitles(key: String?, cues: List<SubtitleCue>) {
+        if (key != null && !key.startsWith("whisper") && cues.isNotEmpty()) {
+            com.substream.browser.model.AiTrace.recordOriginalSubtitleQa(cues)
+        }
         _snapshot.update { it.copy(loadedSubtitleKey = key, cues = cues) }
+        castBridge.syncSubtitles(cues)
     }
 
     fun updateCues(cues: List<SubtitleCue>) {
         _snapshot.update { it.copy(cues = cues) }
+        castBridge.syncSubtitles(cues)
     }
+
+    fun setCastSubtitleMeta(mode: com.substream.browser.model.SubtitleDisplayMode, langCode: String) =
+        castBridge.setSubtitleMeta(mode, langCode)
 
     fun setPlaybackSpeed(speed: Float) {
         val clamped = speed.coerceIn(0.25f, 4.0f)
@@ -502,7 +507,6 @@ class PlayerEngine(
 
     private fun applyAudioBoost(percent: Int) = audioEffects.applyAudioBoost(exoPlayer.audioSessionId, percent)
 
-    @Volatile private var mediaCacheLimitMb: Int = -1
     fun setMediaCacheLimitMb(limitMb: Int) { mediaCacheLimitMb = limitMb }
     fun setPreferSoftwareDecoder(enabled: Boolean) {
         val changed = preferSoftwareVideoDecoder != enabled
@@ -517,50 +521,38 @@ class PlayerEngine(
     private fun applyEqPreset(preset: EqPreset) = audioEffects.applyEqPreset(exoPlayer.audioSessionId, preset)
     fun setAudioOnlyMode(enabled: Boolean) { exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, enabled).build() }
 
-    fun togglePlayPause() {
-        runCatching {
-            if (exoPlayer.isPlaying) {
-                exoPlayer.pause()
-            } else {
-                if (exoPlayer.playbackState == Player.STATE_IDLE && exoPlayer.mediaItemCount > 0) {
-                    exoPlayer.prepare()
-                }
-                exoPlayer.play()
+    fun togglePlayPause(reloadFallback: (() -> Boolean)? = null) = runCatching {
+        val p = castBridge.activePlayer
+        when {
+            p.playbackState == Player.STATE_ENDED -> {
+                p.seekTo(0L)
+                p.play()
             }
+            p.playWhenReady -> p.pause()
+            p.playbackState == Player.STATE_IDLE && p.mediaItemCount > 0 -> {
+                p.prepare()
+                p.play()
+            }
+            p.playbackState == Player.STATE_IDLE && p.mediaItemCount == 0 -> {
+                if (reloadFallback?.invoke() != true) p.play()
+            }
+            else -> p.play()
         }
-    }
+    }.let { }
 
-    fun seekRelative(deltaMs: Long) {
-        runCatching {
-            val dur = exoPlayer.duration
-            val target = (exoPlayer.currentPosition + deltaMs).let { pos ->
-                if (dur > 0L) pos.coerceIn(0L, dur) else pos.coerceAtLeast(0L)
-            }
-            exoPlayer.seekTo(target)
-        }
-    }
+    fun seekRelative(deltaMs: Long) = runCatching {
+        val p = castBridge.activePlayer
+        val dur = p.duration
+        val target = (p.currentPosition + deltaMs).let { pos -> if (dur > 0L) pos.coerceIn(0L, dur) else pos.coerceAtLeast(0L) }
+        p.seekTo(target)
+    }.let { }
 
     fun stopPlaybackAndBuffering() {
-        runCatching {
-            exoPlayer.playWhenReady = false
-            exoPlayer.stop()
-            exoPlayer.clearMediaItems()
-        }
-        _snapshot.update {
-            it.copy(
-                loadedVideoId = null,
-                loadedVideoTitle = null,
-                isPlaying = false,
-                isBuffering = false,
-                currentPosMs = 0L,
-                bufferedPosMs = 0L,
-                durationMs = 0L,
-            )
-        }
+        runCatching { val p = castBridge.activePlayer; p.playWhenReady = false; p.stop(); p.clearMediaItems() }
+        _snapshot.update { it.copy(loadedVideoId = null, loadedVideoTitle = null, isPlaying = false, isBuffering = false, currentPosMs = 0L, bufferedPosMs = 0L, durationMs = 0L) }
         BackgroundBufferService.stop(appContext)
     }
 
-    @Volatile private var released = false
     fun release() {
         if (released) return; released = true
         progressHandler.removeCallbacks(progressTick)
@@ -568,6 +560,7 @@ class PlayerEngine(
         BackgroundBufferService.stop(appContext)
         audioEffects.release()
         runCatching { mediaSession?.release() }; mediaSession = null
+        castBridge.release()
         setEventLoggerEnabled(false)
         exoPlayer.removeAnalyticsListener(analyticsListener)
         exoPlayer.removeListener(listener)

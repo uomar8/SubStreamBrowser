@@ -174,8 +174,8 @@ internal fun TranslationSettingsPage(
             HorizontalDivider()
 
             SettingSwitchRow(
-                title = "Auto-Translate Subtitles",
-                subtitle = "Automatically translate when a subtitle loads in Player",
+                title = "Auto-Translate (Subtitles & Audio AI)",
+                subtitle = "Automatically translates loaded subtitles and AI audio-to-subtitle while buffering",
                 checked = settings.autoTranslate,
                 onCheckedChange = { scope.launch { settingsRepository.setAutoTranslate(it) } },
             )
@@ -251,4 +251,14 @@ internal fun TranslationSettingsPage(
             }
         }
     }
+    androidx.compose.material3.OutlinedButton(
+        onClick = {
+            scope.launch {
+                settingsRepository.resetTranslationSettings()
+                glossaryDraft = ""
+            }
+            Toast.makeText(context, "Translation settings reset to defaults", Toast.LENGTH_SHORT).show()
+        },
+        modifier = Modifier.fillMaxWidth(),
+    ) { Text("Reset Translation Settings to Defaults") }
 }

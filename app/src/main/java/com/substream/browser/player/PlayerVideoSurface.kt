@@ -138,7 +138,16 @@ internal fun PlayerVideoSurfaceBox(
                 var holding2x = false
                 var prevSpeed = 1.0f
                 detectTapGestures(
-                    onTap = { if (!isScreenLocked) onToggleHud() },
+                    onTap = { pos ->
+                        if (!isScreenLocked) {
+                            if (showOverlayHud && size.width > 0 && size.height > 0) {
+                                val xPct = (pos.x * 100f / size.width).toInt().coerceIn(0, 100)
+                                val yPct = (pos.y * 100f / size.height).toInt().coerceIn(0, 100)
+                                com.substream.browser.model.AiTrace.recordEvent("UI", "SURFACE_TAP", kv = "hudVis=1 xPct=$xPct yPct=$yPct")
+                            }
+                            onToggleHud()
+                        }
+                    },
                     onDoubleTap = { offset ->
                         if (isScreenLocked) return@detectTapGestures
                         val isLeftHalf = offset.x < size.width / 2f

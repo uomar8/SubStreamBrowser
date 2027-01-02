@@ -256,4 +256,11 @@ internal fun BrowserSettingsPage(
             )
         }
     }
+    androidx.compose.material3.OutlinedButton(
+        onClick = {
+            scope.launch { settingsRepository.resetBrowserSettings() }
+            Toast.makeText(context, "Browser & shield settings reset to defaults", Toast.LENGTH_SHORT).show()
+        },
+        modifier = Modifier.fillMaxWidth(),
+    ) { Text("Reset Browser Settings to Defaults") }
 }

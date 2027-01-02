@@ -20,8 +20,12 @@ class PlaybackResumeStore(context: Context) {
     private val file by lazy { File(appCtx.filesDir, "resume_positions.json") }
     private val map = LinkedHashMap<String, ResumeMeta>(64, 0.75f, true)
 
+    private val loadedLatch = java.util.concurrent.CountDownLatch(1)
+
     init {
-        Thread { loadFromDisk() }.apply { isDaemon = true; name = "ResumeStoreInit"; start() }
+        Thread {
+            try { loadFromDisk() } finally { loadedLatch.countDown() }
+        }.apply { isDaemon = true; name = "ResumeStoreInit"; start() }
     }
 
     @Synchronized
@@ -69,16 +73,15 @@ class PlaybackResumeStore(context: Context) {
             val keys = obj.keys()
             while (keys.hasNext()) {
                 val k = keys.next()
-                if (map.containsKey(k)) continue
                 val child = obj.optJSONObject(k)
                 if (child != null) {
                     val pos = child.optLong("pos", 0L)
                     if (pos > 0L) {
-                        map[k] = ResumeMeta(pos, child.optLong("off", 0L), child.optString("lang", ""))
+                        map.putIfAbsent(k, ResumeMeta(pos, child.optLong("off", 0L), child.optString("lang", "")))
                     }
                 } else {
                     val v = obj.optLong(k, 0L)
-                    if (v > 0L) map[k] = ResumeMeta(positionMs = v)
+                    if (v > 0L) map.putIfAbsent(k, ResumeMeta(positionMs = v))
                 }
             }
         }.onFailure { com.substream.browser.model.AiTrace.log("RESUME_LOAD_ERR", it.message ?: "load failed") }

@@ -53,14 +53,14 @@ fun PipelineStatusBar(
                     ) {
                         StatusBadge(
                             label = "Vid +${(videoAheadMs / 1000L).coerceAtLeast(0L)}s",
-                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                             contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         val rtfStr = if (status.whisperRtf > 0f) {
                             String.format(Locale.US, " (%.1fx)", status.whisperRtf)
                         } else ""
                         StatusBadge(
-                            label = "ASR +${(status.whisperAheadMs / 1000L).coerceAtLeast(0L)}s$rtfStr",
+                            label = "AI +${(status.whisperAheadMs / 1000L).coerceAtLeast(0L)}s$rtfStr",
                             containerColor = Color(0xFF1D4ED8).copy(alpha = 0.25f),
                             contentColor = Color(0xFF93C5FD),
                         )
@@ -71,7 +71,10 @@ fun PipelineStatusBar(
                         )
                     }
                     if (status.waitingForBuffer) {
-                        TextButton(onClick = onPlayAnyway) {
+                        TextButton(onClick = {
+                            com.substream.browser.model.AiTrace.recordEvent("UI", "CLICK", kv = "src=play_anyway out=OK")
+                            onPlayAnyway()
+                        }) {
                             Text("Play anyway", style = MaterialTheme.typography.labelMedium)
                         }
                     } else if (status.bottleneck != "Ready") {
@@ -82,9 +85,23 @@ fun PipelineStatusBar(
                         )
                     }
                 }
+                val cushionMs = status.targetCushionMs.coerceAtLeast(4_000L)
+                val farAhead = status.translatedAheadMs >= cushionMs && videoAheadMs >= cushionMs
+                val vidReady = videoAheadMs >= (cushionMs * 3L) / 2L
+                if (status.waitingForBuffer && (farAhead || vidReady)) {
+                    Text(
+                        text = if (farAhead) {
+                            "You can play now — the rest translates while playing (audio AI continues ahead)."
+                        } else {
+                            "You can play now — subtitles & audio AI will keep catching up while playing."
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 if (status.suggestFasterWhisperModel) {
                     Text(
-                        text = "Tip: Whisper is slower than real-time on CPU — switch to Whisper Tiny (75 MB) in Settings for faster buffering.",
+                        text = "Tip: Audio AI is slower than real-time — try a faster mode or preset in Settings.",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

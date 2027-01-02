@@ -41,7 +41,7 @@ class WhisperSubtitleEngine(
 ) {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val chunkQueue = Channel<WhisperAudioChunk>(capacity = 4)
+    private val chunkQueue = Channel<WhisperAudioChunk>(capacity = 8)
     private val modelMutex = kotlinx.coroutines.sync.Mutex()
     private val sessionGen = java.util.concurrent.atomic.AtomicLong(0)
     val pendingCount = AtomicInteger(0)
@@ -53,7 +53,10 @@ class WhisperSubtitleEngine(
     @Volatile private var onStatusChanged: ((String) -> Unit)? = null
     @Volatile private var onWindowCompleted: ((windowEndMs: Long, processingMs: Long, durationMs: Long) -> Unit)? = null
 
-    init {
+    private val consumerStarted = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    private fun ensureConsumerStarted() {
+        if (!consumerStarted.compareAndSet(false, true)) return
         scope.launch {
             for (chunk in chunkQueue) {
                 try {
@@ -84,7 +87,7 @@ class WhisperSubtitleEngine(
                                     language = "auto",
                                     translate = false,
                                     threads = threadsUsed,
-                                    maxSegmentLength = 0,
+                                    maxSegmentLength = 84,
                                     printTimestamps = true,
                                 ),
                             )
@@ -95,23 +98,28 @@ class WhisperSubtitleEngine(
                             "@${windowStartMs}ms dur=${chunk.durationMs}ms ms=${result.processingTimeMs} segs=${result.segments.size} textLen=${result.text.length}",
                         )
                         AiTrace.recordWhisperWindow(result.processingTimeMs, chunk.durationMs)
-                        val cues = result.segments.mapIndexedNotNull { idx, seg ->
+                        var cueIdx = 0
+                        val cues = result.segments.flatMap { seg ->
                             val cleaned = cleanWhisperText(seg.text)
-                            if (cleaned.isEmpty()) null
-                            else SubtitleCue(
-                                index = idx,
-                                startMs = windowStartMs + seg.startMs.coerceAtLeast(0L),
-                                endMs = windowStartMs + seg.endMs.coerceAtLeast(seg.startMs + 1200L),
-                                text = cleaned,
-                            )
+                            if (cleaned.isEmpty()) emptyList()
+                            else {
+                                val segStart = windowStartMs + seg.startMs.coerceAtLeast(0L)
+                                val segEnd = windowStartMs + seg.endMs.coerceAtLeast(seg.startMs + 1200L)
+                                com.substream.browser.subtitle.WhisperCueDeduplicator
+                                    .splitLongSegment(segStart, segEnd, cleaned, maxDurationMs = 6_500L, maxChars = 84)
+                                    .map { s -> SubtitleCue(index = cueIdx++, startMs = s.startMs, endMs = s.endMs, text = s.text) }
+                            }
                         }.ifEmpty {
                             val fallbackText = cleanWhisperText(result.text)
                             if (fallbackText.isNotEmpty()) {
-                                listOf(SubtitleCue(0, windowStartMs, windowEndMs, fallbackText))
+                                com.substream.browser.subtitle.WhisperCueDeduplicator
+                                    .splitLongSegment(windowStartMs, windowEndMs, fallbackText, maxDurationMs = 6_500L, maxChars = 84)
+                                    .mapIndexed { i, s -> SubtitleCue(i, s.startMs, s.endMs, s.text) }
                             } else emptyList()
                         }
                         if (chunk.gen != sessionGen.get()) return@runCatching
                         if (cues.isNotEmpty()) {
+                            cues.forEach { c -> AiTrace.recordAiSubtitleQa(c.startMs, c.endMs, c.text, c.translatedText.orEmpty()) }
                             AiTrace.log("WHISPER_CUES", "emitted=${cues.size} @${windowStartMs}ms")
                             onCuesProduced?.invoke(cues)
                         }
@@ -144,6 +152,9 @@ class WhisperSubtitleEngine(
         onStatus: (String) -> Unit,
         onWindowDone: (windowEndMs: Long, processingMs: Long, durationMs: Long) -> Unit = { _, _, _ -> },
     ) {
+        idleReleaseJob?.cancel()
+        idleReleaseJob = null
+        ensureConsumerStarted()
         clearPending()
         val myGen = sessionGen.get()
         onCuesProduced = onCues
@@ -179,10 +190,12 @@ class WhisperSubtitleEngine(
                         }
                         model = loaded
                         loadedPath = file.absolutePath
+                        AiTrace.whisperModelLoaded = true
                         AiTrace.log("WHISPER_LOAD", "ok ${file.name} size=${file.length() / 1048576}MB")
                         AiTrace.recordWhisperModel(file.name, threads)
                         onStatus("Buffering Whisper subtitles (${file.name})...")
                     }.onFailure { err ->
+                        if (err is kotlinx.coroutines.CancellationException) throw err
                         AiTrace.log("WHISPER_ERR", "load FAILED ${err.javaClass.simpleName}: ${err.message?.take(160)}")
                         if (myGen == sessionGen.get()) {
                             isRunning = false
@@ -200,6 +213,7 @@ class WhisperSubtitleEngine(
 
     fun enqueueAudioWindow(pcm16kMono: ShortArray, windowStartMs: Long, windowDurationMs: Long = 3000L) {
         if (!isRunning || model == null) return
+        ensureConsumerStarted()
         val gen = sessionGen.get()
         pendingCount.incrementAndGet()
         if (!chunkQueue.trySend(WhisperAudioChunk(pcm16kMono, windowStartMs, windowDurationMs, gen)).isSuccess) {
@@ -215,6 +229,8 @@ class WhisperSubtitleEngine(
         }
     }
 
+    private var idleReleaseJob: kotlinx.coroutines.Job? = null
+
     fun stop() {
         isRunning = false
         clearPending()
@@ -222,6 +238,13 @@ class WhisperSubtitleEngine(
         onStatusChanged = null
         onWindowCompleted = null
         AiTrace.setWhisperState(com.substream.browser.model.AiRunState.IDLE)
+        idleReleaseJob?.cancel()
+        idleReleaseJob = scope.launch {
+            val (availMb, lowMem) = com.substream.browser.ai.DeviceAiProfiler.readMemoryInfo(appContext)
+            val delayMs = com.substream.browser.player.AdaptiveBudgets.idleEvictTimeoutMs(60_000L, availMb, lowMem)
+            kotlinx.coroutines.delay(delayMs)
+            if (!isRunning) release()
+        }
     }
 
     fun release() {
@@ -233,6 +256,7 @@ class WhisperSubtitleEngine(
                 val m = model
                 model = null
                 loadedPath = null
+                AiTrace.whisperModelLoaded = false
                 if (m != null) {
                     runCatching { Whisper.releaseModel(m) }
                 }
@@ -290,7 +314,7 @@ class WhisperSubtitleEngine(
         val maxCores = Runtime.getRuntime().availableProcessors().coerceAtLeast(2)
         val threads = tuning.whisperThreads.coerceIn(2, maxCores)
         val paramsStr = "model=${file?.name ?: "None"} | threads=$threads | lang=auto | translate=false | " +
-            "maxSegLen=0 | printTs=true | silenceRms=${tuning.whisperSilenceRms} | win=${tuning.whisperWindowSec}s"
+            "maxSegLen=84 | printTs=true | silenceRms=${tuning.whisperSilenceRms} | win=${tuning.whisperWindowSec}s"
 
         if (file == null) {
             return@withContext WhisperTestResult(
@@ -322,16 +346,19 @@ class WhisperSubtitleEngine(
                         language = "auto",
                         translate = false,
                         threads = threads,
-                        maxSegmentLength = 0,
+                        maxSegmentLength = 84,
                         printTimestamps = true,
                     ),
                 )
             }
             AiTrace.recordWhisperWindow(result.processingTimeMs, durMs)
             val rawSegs = result.segments.map { s -> "[${s.startMs}..${s.endMs}ms] ${s.text.trim()}" }
-            val cleaned = result.segments.mapNotNull { s ->
+            val cleaned = result.segments.flatMap { s ->
                 val c = cleanWhisperText(s.text)
-                if (c.isEmpty()) null else "[${s.startMs}..${s.endMs}ms] $c"
+                if (c.isEmpty()) emptyList()
+                else com.substream.browser.subtitle.WhisperCueDeduplicator
+                    .splitLongSegment(s.startMs, s.endMs, c, maxDurationMs = 6_500L, maxChars = 84)
+                    .map { part -> "[${part.startMs}..${part.endMs}ms] ${part.text}" }
             }
             WhisperTestResult(
                 sourceLabel = sourceLabel,

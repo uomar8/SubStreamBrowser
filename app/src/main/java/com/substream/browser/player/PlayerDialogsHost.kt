@@ -105,7 +105,7 @@ internal fun PlayerDialogsHost(
     onOpenUrlInBrowser: (String) -> Unit,
 ) {
     if (showStyleSheet) {
-        ModalBottomSheet(onDismissRequest = onDismissStyleSheet) {
+        AdaptiveSheetContainer(onDismiss = onDismissStyleSheet) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -183,6 +183,8 @@ internal fun PlayerDialogsHost(
                 onShowDirectUrlDialogChange(true)
             },
             onDismiss = onDismissToolsSheet,
+            onCloseActiveVideo = { coordinator.closeActiveVideo() },
+            uiSnapshotProvider = { coordinator.uiControlSnapshot() },
         )
     }
 

@@ -217,6 +217,13 @@ internal fun AppearancePlayerSettingsPage(
                     Text("Clear All (${cacheStats.totalMb} MB)", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
+            OutlinedButton(
+                onClick = {
+                    scope.launch { settingsRepository.resetAppearancePlayerSettings() }
+                    Toast.makeText(context, "Appearance & player settings reset to defaults", Toast.LENGTH_SHORT).show()
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("Reset Appearance & Player Defaults") }
         }
     }
 }

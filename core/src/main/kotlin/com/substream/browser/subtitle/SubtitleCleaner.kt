@@ -87,7 +87,7 @@ object SubtitleCleaner {
             var end = cur.endMs.coerceAtLeast(start + 250L)
             var changed = (start != cur.startMs || end != cur.endMs)
 
-            // Fix overlap with next cue while preserving minimum readable duration
+            // Resolve overlap strictly by shortening prev.endMs — NEVER push next.startMs forward/late
             if (nextStart < Long.MAX_VALUE && end > nextStart) {
                 end = (nextStart - 20L).coerceAtLeast(start + 250L)
                 changed = true

@@ -51,12 +51,8 @@ fun MiniPlayerBar(
     modifier: Modifier = Modifier,
 ) {
     val haptic = LocalHapticFeedback.current
-    AnimatedVisibility(
-        visible = visible,
-        enter = expandVertically(),
-        exit = shrinkVertically(),
-        modifier = modifier,
-    ) {
+    if (!visible) return
+    androidx.compose.foundation.layout.Box(modifier = modifier) {
         val aheadSec = (bufferedAheadMs / 1000L).coerceAtLeast(0L)
         val posStr = formatMiniMmSs(currentPosMs)
         val durStr = if (durationMs > 0L) " / ${formatMiniMmSs(durationMs)}" else ""

@@ -161,10 +161,12 @@ internal fun PlayerToolsSheet(
     onOpenLocalVideo: () -> Unit,
     onOpenDirectUrl: () -> Unit,
     onDismiss: () -> Unit,
+    onCloseActiveVideo: (() -> Unit)? = null,
+    uiSnapshotProvider: (() -> com.substream.browser.model.AiTrace.UiControlSnapshot)? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    AdaptiveSheetContainer(onDismiss = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -326,8 +328,13 @@ internal fun PlayerToolsSheet(
                 }
             }
 
-            // Offline Voice-to-Subtitle (Whisper.cpp silent video audio tap OR Android mic ASR)
+            // Offline Voice-to-Subtitle (Direct Audio Pro Gemma 4 OR Two-Stage Whisper.cpp OR Android mic ASR)
+            val appContainer = remember(context) { (context.applicationContext as com.substream.browser.SubStreamApp).container }
+            val aiTuning by appContainer.aiModelManager.tuning.config.collectAsStateWithLifecycle()
+            val directReady = appContainer.aiModelManager.getActiveLlmModelFile() != null
             val whisperReady = whisperEngine.isModelAvailable()
+            val usingDirect = aiTuning.subtitleAudioMode == com.substream.browser.ai.SubtitleAudioMode.DIRECT_AUDIO_PRO && directReady
+            val silentReady = usingDirect || whisperReady
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -335,15 +342,19 @@ internal fun PlayerToolsSheet(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (whisperReady) "Voice-to-Subtitle (Whisper.cpp Offline)" else "Voice-to-Subtitle (Live AI ASR)",
+                        text = when {
+                            usingDirect -> "Voice-to-Subtitle (Direct Audio Pro · Gemma 4)"
+                            whisperReady -> "Voice-to-Subtitle (Whisper.cpp Offline)"
+                            else -> "Voice-to-Subtitle (Live AI ASR)"
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.Medium,
                     )
                     Text(
-                        text = if (whisperReady) {
-                            "Taps video audio directly (no mic needed, works with headphones, 99 languages)"
-                        } else {
-                            "Uses live mic ASR (download Whisper Tiny 75 MB in Settings for silent video audio tap)"
+                        text = when {
+                            usingDirect -> "Single-pass audio→subtitle (no Whisper needed, faster, SRC:/TR: pause-aligned)"
+                            whisperReady -> "Taps video audio directly (no mic needed, works with headphones, 99 languages)"
+                            else -> "Uses live mic ASR (download Gemma 4 or Whisper Tiny in Settings for silent audio tap)"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -352,9 +363,10 @@ internal fun PlayerToolsSheet(
                 Switch(
                     checked = asrEnabled,
                     onCheckedChange = { want ->
+                        com.substream.browser.model.AiTrace.recordEvent("UI", "CLICK", kv = "src=audio_ai_toggle want=$want direct=$directReady whisper=$whisperReady")
                         if (!want) {
                             onAsrEnabledChange(false)
-                        } else if (whisperReady) {
+                        } else if (silentReady) {
                             onAsrEnabledChange(true)
                         } else {
                             val granted = androidx.core.content.ContextCompat.checkSelfPermission(
@@ -365,6 +377,23 @@ internal fun PlayerToolsSheet(
                         }
                     },
                 )
+            }
+            if (directReady || whisperReady) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    com.substream.browser.ai.SubtitleAudioMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = aiTuning.subtitleAudioMode == mode,
+                            onClick = {
+                                com.substream.browser.model.AiTrace.recordEvent("UI", "CLICK", kv = "src=audio_ai_mode mode=${mode.name}")
+                                appContainer.aiModelManager.tuning.update { it.copy(subtitleAudioMode = mode) }
+                            },
+                            label = { Text(mode.label) },
+                        )
+                    }
+                }
             }
 
             // 1-Tap Translation Engine Switcher (no need to leave Player for Settings)
@@ -454,7 +483,9 @@ internal fun PlayerToolsSheet(
 
             OutlinedButton(
                 onClick = {
-                    playerEngine.stopPlaybackAndBuffering()
+                    val run = { onCloseActiveVideo?.invoke() ?: playerEngine.stopPlaybackAndBuffering() }
+                    val snap = uiSnapshotProvider
+                    if (snap != null) com.substream.browser.model.AiTrace.traceUiClick("tools_stop", snap, run) else run()
                     onDismiss()
                     Toast.makeText(context, "Stopped playback & background buffering", Toast.LENGTH_SHORT).show()
                 },

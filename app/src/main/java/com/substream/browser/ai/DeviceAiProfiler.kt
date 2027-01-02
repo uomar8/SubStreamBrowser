@@ -210,7 +210,7 @@ object DeviceAiProfiler {
             DeviceAiTier.LOW -> AiStrengthPreset.FAST
         }
         val recThreads = when {
-            cpuCores >= 8 && bigCores >= 5 -> (bigCores - 1).coerceIn(2, 6)
+            cpuCores >= 8 && bigCores >= 5 -> bigCores.coerceIn(2, 6)
             cpuCores >= 6 -> bigCores.coerceIn(2, 4)
             else -> 2
         }
@@ -237,26 +237,30 @@ object DeviceAiProfiler {
         profile: AiPerformanceProfile = AiPerformanceProfile.BALANCED,
     ): ResolvedAiTuning {
         val canGpu = device.hasOpenClGpu && !device.gpuCrashSafeMode
-        val flagshipMaxTok = if (canGpu && device.totalRamMb >= 10_000L) 2048 else 1024
+        val flagshipMaxTok = com.substream.browser.player.AdaptiveBudgets.llmContextBudgetTokens(
+            availRamMb = device.freeRamMb.coerceAtLeast(device.totalRamMb / 3L),
+            canGpu = canGpu,
+            lowMemory = device.isLowRamDevice,
+        )
         val keepBothWarm = device.freeRamMb >= 2048L
         return when (device.tier) {
             DeviceAiTier.LOW -> when (profile) {
                 AiPerformanceProfile.FAST -> ResolvedAiTuning(
                     profile, llmPreferGpu = false, llmMicroBatchSize = 2, llmLookaheadBatchSize = 4, llmContextLines = 0,
                     llmEnableThinking = false, llmThinkingBudget = 128, llmMaxTokens = 1024, llmKeepWarmWithWhisper = false,
-                    whisperThreads = 2, whisperWindowSec = 8, whisperPreBufferSec = 10, whisperMaxLeadSec = 45, whisperKeepWarm = false,
+                    whisperThreads = 2, whisperWindowSec = 8, whisperPreBufferSec = 15, whisperMaxLeadSec = 90, whisperKeepWarm = false,
                     ocrMaxWidthPx = 800, ocrMinIntervalMs = 250L, ocrPreprocessMode = OcrPreprocessMode.NONE, ocrKeepWarm = false,
                 )
                 AiPerformanceProfile.BALANCED -> ResolvedAiTuning(
                     profile, llmPreferGpu = false, llmMicroBatchSize = 2, llmLookaheadBatchSize = 4, llmContextLines = 1,
                     llmEnableThinking = false, llmThinkingBudget = 128, llmMaxTokens = 1024, llmKeepWarmWithWhisper = false,
-                    whisperThreads = 2, whisperWindowSec = 10, whisperPreBufferSec = 15, whisperMaxLeadSec = 60, whisperKeepWarm = false,
+                    whisperThreads = 2, whisperWindowSec = 10, whisperPreBufferSec = 20, whisperMaxLeadSec = 120, whisperKeepWarm = false,
                     ocrMaxWidthPx = 960, ocrMinIntervalMs = 150L, ocrPreprocessMode = OcrPreprocessMode.NONE, ocrKeepWarm = false,
                 )
                 AiPerformanceProfile.MAX_QUALITY -> ResolvedAiTuning(
                     profile, llmPreferGpu = false, llmMicroBatchSize = 3, llmLookaheadBatchSize = 6, llmContextLines = 2,
                     llmEnableThinking = false, llmThinkingBudget = 192, llmMaxTokens = 1024, llmKeepWarmWithWhisper = false,
-                    whisperThreads = 3, whisperWindowSec = 15, whisperPreBufferSec = 20, whisperMaxLeadSec = 90, whisperKeepWarm = false,
+                    whisperThreads = 3, whisperWindowSec = 15, whisperPreBufferSec = 30, whisperMaxLeadSec = 180, whisperKeepWarm = false,
                     ocrMaxWidthPx = 1280, ocrMinIntervalMs = 50L, ocrPreprocessMode = OcrPreprocessMode.AUTO, ocrKeepWarm = true,
                 )
             }
@@ -264,19 +268,19 @@ object DeviceAiProfiler {
                 AiPerformanceProfile.FAST -> ResolvedAiTuning(
                     profile, llmPreferGpu = false, llmMicroBatchSize = 2, llmLookaheadBatchSize = 4, llmContextLines = 0,
                     llmEnableThinking = false, llmThinkingBudget = 128, llmMaxTokens = 1024, llmKeepWarmWithWhisper = false,
-                    whisperThreads = 2, whisperWindowSec = 8, whisperPreBufferSec = 10, whisperMaxLeadSec = 60, whisperKeepWarm = false,
+                    whisperThreads = 2, whisperWindowSec = 8, whisperPreBufferSec = 15, whisperMaxLeadSec = 120, whisperKeepWarm = false,
                     ocrMaxWidthPx = 960, ocrMinIntervalMs = 150L, ocrPreprocessMode = OcrPreprocessMode.NONE, ocrKeepWarm = false,
                 )
                 AiPerformanceProfile.BALANCED -> ResolvedAiTuning(
                     profile, llmPreferGpu = canGpu, llmMicroBatchSize = 3, llmLookaheadBatchSize = 6, llmContextLines = 2,
                     llmEnableThinking = false, llmThinkingBudget = 192, llmMaxTokens = 1024, llmKeepWarmWithWhisper = false,
-                    whisperThreads = device.recommendedThreads, whisperWindowSec = 10, whisperPreBufferSec = 15, whisperMaxLeadSec = 90, whisperKeepWarm = true,
+                    whisperThreads = device.recommendedThreads, whisperWindowSec = 10, whisperPreBufferSec = 25, whisperMaxLeadSec = 240, whisperKeepWarm = true,
                     ocrMaxWidthPx = 1280, ocrMinIntervalMs = 50L, ocrPreprocessMode = OcrPreprocessMode.AUTO, ocrKeepWarm = true,
                 )
                 AiPerformanceProfile.MAX_QUALITY -> ResolvedAiTuning(
                     profile, llmPreferGpu = canGpu, llmMicroBatchSize = 3, llmLookaheadBatchSize = 6, llmContextLines = 3,
                     llmEnableThinking = true, llmThinkingBudget = 192, llmMaxTokens = 1024, llmKeepWarmWithWhisper = keepBothWarm,
-                    whisperThreads = device.recommendedThreads.coerceAtLeast(4), whisperWindowSec = 15, whisperPreBufferSec = 25, whisperMaxLeadSec = 120, whisperKeepWarm = true,
+                    whisperThreads = device.recommendedThreads.coerceAtLeast(4), whisperWindowSec = 15, whisperPreBufferSec = 35, whisperMaxLeadSec = 360, whisperKeepWarm = true,
                     ocrMaxWidthPx = 1440, ocrMinIntervalMs = 0L, ocrPreprocessMode = OcrPreprocessMode.AUTO, ocrKeepWarm = true,
                 )
             }
@@ -284,22 +288,61 @@ object DeviceAiProfiler {
                 AiPerformanceProfile.FAST -> ResolvedAiTuning(
                     profile, llmPreferGpu = canGpu, llmMicroBatchSize = 2, llmLookaheadBatchSize = 6, llmContextLines = 1,
                     llmEnableThinking = false, llmThinkingBudget = 128, llmMaxTokens = 1024, llmKeepWarmWithWhisper = keepBothWarm,
-                    whisperThreads = device.recommendedThreads.coerceAtMost(4), whisperWindowSec = 8, whisperPreBufferSec = 10, whisperMaxLeadSec = 60, whisperKeepWarm = true,
+                    whisperThreads = device.recommendedThreads.coerceAtMost(4), whisperWindowSec = 8, whisperPreBufferSec = 15, whisperMaxLeadSec = 180, whisperKeepWarm = true,
                     ocrMaxWidthPx = 960, ocrMinIntervalMs = 100L, ocrPreprocessMode = OcrPreprocessMode.AUTO, ocrKeepWarm = true,
                 )
                 AiPerformanceProfile.BALANCED -> ResolvedAiTuning(
                     profile, llmPreferGpu = canGpu, llmMicroBatchSize = 3, llmLookaheadBatchSize = 6, llmContextLines = 2,
                     llmEnableThinking = false, llmThinkingBudget = 192, llmMaxTokens = flagshipMaxTok, llmKeepWarmWithWhisper = keepBothWarm,
-                    whisperThreads = device.recommendedThreads, whisperWindowSec = 12, whisperPreBufferSec = 20, whisperMaxLeadSec = 120, whisperKeepWarm = true,
-                    ocrMaxWidthPx = 1280, ocrMinIntervalMs = 0L, ocrPreprocessMode = OcrPreprocessMode.AUTO, ocrKeepWarm = true,
+                    whisperThreads = device.recommendedThreads, whisperWindowSec = 12, whisperPreBufferSec = 30, whisperMaxLeadSec = 360, whisperKeepWarm = true,
+                    ocrMaxWidthPx = 1280, ocrMinIntervalMs = 150L, ocrPreprocessMode = OcrPreprocessMode.AUTO, ocrKeepWarm = true,
                 )
                 AiPerformanceProfile.MAX_QUALITY -> ResolvedAiTuning(
                     profile, llmPreferGpu = canGpu, llmMicroBatchSize = 4, llmLookaheadBatchSize = 8, llmContextLines = 4,
                     llmEnableThinking = true, llmThinkingBudget = 256, llmMaxTokens = flagshipMaxTok, llmKeepWarmWithWhisper = keepBothWarm,
-                    whisperThreads = device.bigCores.coerceIn(2, 6), whisperWindowSec = 18, whisperPreBufferSec = 30, whisperMaxLeadSec = 180, whisperKeepWarm = true,
+                    whisperThreads = device.bigCores.coerceIn(2, 6), whisperWindowSec = 18, whisperPreBufferSec = 45, whisperMaxLeadSec = 600, whisperKeepWarm = true,
                     ocrMaxWidthPx = 1600, ocrMinIntervalMs = 0L, ocrPreprocessMode = OcrPreprocessMode.ENHANCE_CONTRAST, ocrKeepWarm = true,
                 )
             }
         }
+    }
+
+    /** Reads live (availRamMb, lowMemory) from ActivityManager. */
+    fun readMemoryInfo(context: Context): Pair<Long, Boolean> {
+        val am = context.applicationContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return 2048L to false
+        val mi = ActivityManager.MemoryInfo()
+        am.getMemoryInfo(mi)
+        return (mi.availMem / (1024L * 1024L)) to mi.lowMemory
+    }
+
+    /** Single-sourced OS thermal + RAM reader feeding ThermalGovernor.evaluateCalibrated(). */
+    fun readCalibratedThermalPolicy(
+        context: Context,
+        headroom: Float,
+        measuredRtf: Double,
+    ): com.substream.browser.player.ThermalPolicy {
+        val pm = context.applicationContext.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+        val statusCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching { pm?.currentThermalStatus ?: 0 }.getOrDefault(0)
+        } else 0
+        val thresholds = if (Build.VERSION.SDK_INT >= 35) {
+            runCatching {
+                val map = pm?.thermalHeadroomThresholds
+                com.substream.browser.player.ThermalGovernor.ThermalThresholds(
+                    light = map?.get(android.os.PowerManager.THERMAL_STATUS_LIGHT) ?: 0.85f,
+                    moderate = map?.get(android.os.PowerManager.THERMAL_STATUS_MODERATE) ?: 0.95f,
+                    severe = map?.get(android.os.PowerManager.THERMAL_STATUS_SEVERE) ?: 1.00f,
+                )
+            }.getOrDefault(com.substream.browser.player.ThermalGovernor.ThermalThresholds())
+        } else com.substream.browser.player.ThermalGovernor.ThermalThresholds()
+        val (availMb, lowMem) = readMemoryInfo(context)
+        return com.substream.browser.player.ThermalGovernor.evaluateCalibrated(
+            thermalHeadroom = headroom,
+            thermalStatusCode = statusCode,
+            thresholds = thresholds,
+            measuredRtf = measuredRtf,
+            availRamMb = availMb,
+            lowMemory = lowMem,
+        )
     }
 }

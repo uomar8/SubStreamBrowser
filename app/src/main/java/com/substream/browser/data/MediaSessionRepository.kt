@@ -95,7 +95,6 @@ class MediaSessionRepository {
     init { com.substream.browser.model.AiTrace.sink = { logDebug(it) } }
 
     fun logDebug(message: String) {
-        if (!com.substream.browser.model.AiTrace.debugEnabled) return
         val ts = java.time.LocalTime.now().format(timeFormatter)
         val safe = LogSanitizer.redactUrls(message)
         _state.update { current ->
@@ -160,6 +159,14 @@ class MediaSessionRepository {
     fun triggerRescan() = _state.update { cur -> cur.copy(rescanNonce = cur.rescanNonce + 1) }
 
     fun selectVideo(videoId: String) = _state.update { cur -> if (cur.videos.any { it.id == videoId }) cur.copy(activeVideoId = videoId) else cur }
+    fun clearSelectedVideo() = _state.update { cur ->
+        cur.copy(
+            activeVideoId = null,
+            lastPlayingPositionMs = 0L,
+            selectedSubtitleId = null,
+            subtitles = cur.subtitles.map { if (it.isSelected) it.copy(isSelected = false) else it },
+        )
+    }
     fun selectSubtitle(subId: String?) = _state.update { cur ->
         cur.copy(subtitles = cur.subtitles.map { it.copy(isSelected = subId != null && it.id == subId) }, selectedSubtitleId = subId, subtitlesDisabledByUser = (subId == null))
     }
@@ -190,7 +197,7 @@ class MediaSessionRepository {
             format = "vtt",
             source = "whisper-asr",
             lang = "auto",
-            label = "Whisper AI (Live)",
+            label = "Audio AI (Live)",
             isSelected = true,
             isDefault = false,
             inlineContent = null,
@@ -406,7 +413,7 @@ class MediaSessionRepository {
                     (isSelected && prev?.isSelected != true) ||
                     (inlineContent != null && prev?.inlineContent == null)
                 if (shouldLog) {
-                    val line = "EXT[SUBTITLE]: $label ($lang) sel=$isSelected inline=${inlineContent?.length ?: 0}B ${url.take(75)}"
+                    val line = "EXT[SUBTITLE]: $label ($lang) sel=$isSelected inline=${inlineContent?.length ?: 0}chars ${url.take(75)}"
                     if (_state.value.debugLogs.firstOrNull()?.endsWith(LogSanitizer.redactUrls(line)) != true) logDebug(line)
                 }
 
@@ -430,6 +437,13 @@ class MediaSessionRepository {
                 if (!isValid) return
                 val label = json.optStringOrNull("label") ?: "Torrent / Magnet Stream"
                 addTorrentStreamCandidate(url, label)
+            }
+
+            "RESCAN_COMPLETE" -> {
+                val v = json.optInt("videos", 0)
+                val t = json.optInt("torrents", 0)
+                val tr = json.optInt("tracks", 0)
+                logDebug("RESCAN_COMPLETE: videos=$v torrents=$t tracks=$tr")
             }
         }
     }

@@ -43,18 +43,21 @@ class OfflineDownloadManager(
     context: Context,
     private val httpClient: OkHttpClient,
 ) {
-    private val dir = File(context.applicationContext.filesDir, "offline_downloads").apply { mkdirs() }
+    private val dir = File(context.applicationContext.filesDir, "offline_downloads")
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeJobs = ConcurrentHashMap<String, Job>()
 
     private val _downloads = MutableStateFlow<List<OfflineDownloadItem>>(emptyList())
     val downloads: StateFlow<List<OfflineDownloadItem>> = _downloads.asStateFlow()
+    private val idSeq = java.util.concurrent.atomic.AtomicLong(0)
+    private val activeUrls = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     init {
         scope.launch { refreshFromDisk() }
     }
 
     fun refreshFromDisk() {
+        if (!dir.exists()) dir.mkdirs()
         val activeIds = activeJobs.keys.toSet()
         dir.listFiles()?.filter { it.isFile && it.name.endsWith(".part") }?.forEach { pf ->
             val baseId = pf.name.removeSuffix(".part").substringBeforeLast('.')
@@ -84,9 +87,6 @@ class OfflineDownloadManager(
         val activeItems = _downloads.value.filter { it.id in activeIds }
         _downloads.value = activeItems + diskItems
     }
-
-    private val idSeq = java.util.concurrent.atomic.AtomicLong(0)
-    private val activeUrls = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     fun startDownload(
         video: VideoStream,
@@ -213,6 +213,7 @@ class OfflineDownloadManager(
     fun cancelOrDelete(id: String) {
         activeJobs.remove(id)?.cancel()
         val item = _downloads.value.firstOrNull { it.id == id }
+        com.substream.browser.model.AiTrace.log("OFFLINE_DL", "cancelOrDelete id=$id existed=${item != null}")
         _downloads.update { list -> list.filterNot { it.id == id } }
         if (item != null) {
             scope.launch {

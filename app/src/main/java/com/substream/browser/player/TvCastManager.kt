@@ -29,6 +29,15 @@ data class TvCastDevice(
     val name: String,
     val controlUrl: String,
     val host: String,
+    val manufacturer: String = "",
+    val modelName: String = "",
+    val udn: String = "",
+)
+
+data class DlnaPlaybackStatus(
+    val transportState: String,
+    val relTimeMs: Long,
+    val durationMs: Long,
 )
 
 /**
@@ -45,8 +54,9 @@ class TvCastManager(
     private var proxyServer: ServerSocket? = null
     @Volatile private var proxyRunning = false
     @Volatile private var activeCastDevice: TvCastDevice? = null
+    @Volatile var activeSubtitleSrtUrl: String? = null
 
-    suspend fun discoverDevices(timeoutMs: Int = 2500): List<TvCastDevice> = withContext(Dispatchers.IO) {
+    suspend fun discoverDevices(timeoutMs: Int = 4000): List<TvCastDevice> = withContext(Dispatchers.IO) {
         val locations = LinkedHashSet<String>()
         val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
         val multicastLock = runCatching {
@@ -55,27 +65,40 @@ class TvCastManager(
                 acquire()
             }
         }.getOrNull()
+        val lanIp = LanSubtitleServer.findLanIpv4()
+        val targets = listOf(
+            "urn:schemas-upnp-org:device:MediaRenderer:1",
+            "urn:schemas-upnp-org:service:AVTransport:1",
+            "upnp:rootdevice",
+        )
 
         try {
-            val mSearch = (
-                "M-SEARCH * HTTP/1.1\r\n" +
-                    "HOST: 239.255.255.250:1900\r\n" +
-                    "MAN: \"ssdp:discover\"\r\n" +
-                    "MX: 2\r\n" +
-                    "ST: urn:schemas-upnp-org:service:AVTransport:1\r\n\r\n"
-                ).toByteArray(Charsets.UTF_8)
-
-            DatagramSocket().use { socket ->
-                socket.soTimeout = 600
+            val socket = if (lanIp != null) {
+                runCatching { DatagramSocket(java.net.InetSocketAddress(lanIp, 0)) }.getOrElse { DatagramSocket() }
+            } else {
+                DatagramSocket()
+            }
+            socket.use { sock ->
+                sock.reuseAddress = true
+                sock.soTimeout = 700
                 val group = InetAddress.getByName("239.255.255.250")
-                socket.send(DatagramPacket(mSearch, mSearch.size, group, 1900))
+                targets.forEach { st ->
+                    val probe = (
+                        "M-SEARCH * HTTP/1.1\r\n" +
+                            "HOST: 239.255.255.250:1900\r\n" +
+                            "MAN: \"ssdp:discover\"\r\n" +
+                            "MX: 2\r\n" +
+                            "ST: $st\r\n\r\n"
+                        ).toByteArray(Charsets.UTF_8)
+                    runCatching { sock.send(DatagramPacket(probe, probe.size, group, 1900)) }
+                }
                 val endAt = System.currentTimeMillis() + timeoutMs
                 val buf = ByteArray(2048)
                 while (System.currentTimeMillis() < endAt) {
                     kotlinx.coroutines.currentCoroutineContext().ensureActive()
                     try {
                         val packet = DatagramPacket(buf, buf.size)
-                        socket.receive(packet)
+                        sock.receive(packet)
                         val resp = String(packet.data, 0, packet.length, Charsets.UTF_8)
                         val locLine = resp.lines().firstOrNull { it.startsWith("LOCATION:", ignoreCase = true) }
                         val loc = locLine?.substringAfter(':')?.trim()
@@ -87,32 +110,64 @@ class TvCastManager(
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
-        } catch (_: Exception) {
-            // ignore discovery errors
+        } catch (e: Exception) {
+            com.substream.browser.model.AiTrace.log("CAST_ERR", "ssdp ${e.javaClass.simpleName}: ${e.message?.take(80)}")
         } finally {
             runCatching { if (multicastLock?.isHeld == true) multicastLock.release() }
         }
 
-        locations.mapNotNull { loc ->
+        val devices = locations.mapNotNull { loc ->
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
             parseDeviceDescription(loc)
         }.distinctBy { it.controlUrl }
+        com.substream.browser.model.AiTrace.log("CAST_SCAN", "iface=${lanIp ?: "any"} locations=${locations.size} devices=${devices.size}")
+        devices
     }
 
     private val castGen = com.substream.browser.model.SessionGeneration()
     private val proxyGen = com.substream.browser.model.SessionGeneration()
+    private val subtitleServer = LanSubtitleServer()
 
-    suspend fun castVideo(device: TvCastDevice, video: VideoStream): Result<String> = withContext(Dispatchers.IO) {
+    suspend fun castVideo(
+        device: TvCastDevice,
+        video: VideoStream,
+        subtitleCues: List<com.substream.browser.model.SubtitleCue> = emptyList(),
+        subtitleDisplayMode: com.substream.browser.model.SubtitleDisplayMode = com.substream.browser.model.SubtitleDisplayMode.TRANSLATED_ONLY,
+    ): Result<String> = withContext(Dispatchers.IO) {
         val myGen = castGen.next()
         fun fence() { if (!castGen.isCurrent(myGen)) throw kotlinx.coroutines.CancellationException("cast superseded") }
         try {
             fence()
-            val mediaUrl = if (video.headers.isNotEmpty() || video.url.startsWith("file://") || video.url.startsWith("content://")) {
+            val useProxy = video.headers.isNotEmpty() || video.url.startsWith("file://") || video.url.startsWith("content://")
+            val mediaUrl = if (useProxy) {
                 startLocalProxy(video)
             } else {
                 stopLocalProxy()
                 video.url
             }
+            val srtUrl = if (subtitleCues.isNotEmpty() && subtitleDisplayMode != com.substream.browser.model.SubtitleDisplayMode.OFF) {
+                subtitleServer.publishBoth(subtitleCues, subtitleDisplayMode)?.srtUrl
+            } else {
+                null
+            }
+            activeSubtitleSrtUrl = srtUrl
+            com.substream.browser.model.AiTrace.log("CAST_START", "type=${video.streamType} proxy=$useProxy srt=${srtUrl != null}")
+            if (srtUrl != null) {
+                com.substream.browser.model.AiTrace.log("CAST_SUB", "dlna srt cues=${subtitleCues.size} mode=${subtitleDisplayMode.name}")
+            }
+            val mime = when (video.streamType.lowercase()) {
+                "hls" -> "application/vnd.apple.mpegurl"
+                "webm" -> "video/webm"
+                "mkv" -> "video/x-matroska"
+                else -> "video/mp4"
+            }
+            val subXml = if (srtUrl != null) {
+                val esc = xmlEscape(srtUrl)
+                """<res protocolInfo="http-get:*:text/srt:*">$esc</res><sec:CaptionInfoEx sec:type="srt">$esc</sec:CaptionInfoEx>"""
+            } else {
+                ""
+            }
+            val didl = """<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:sec="http://www.sec.co.kr/"><item id="0" parentID="-1" restricted="1"><dc:title>${xmlEscape(video.label.ifBlank { "SubStream Video" })}</dc:title><upnp:class>object.item.videoItem</upnp:class><res protocolInfo="http-get:*:$mime:*">${xmlEscape(mediaUrl)}</res>$subXml</item></DIDL-Lite>"""
             fence()
             sendSoap(
                 controlUrl = device.controlUrl,
@@ -121,7 +176,7 @@ class TvCastManager(
                     <u:SetAVTransportURI xmlns:u="urn:schemas-upnp-org:service:AVTransport:1">
                       <InstanceID>0</InstanceID>
                       <CurrentURI>${xmlEscape(mediaUrl)}</CurrentURI>
-                      <CurrentURIMetaData></CurrentURIMetaData>
+                      <CurrentURIMetaData>${xmlEscape(didl)}</CurrentURIMetaData>
                     </u:SetAVTransportURI>
                 """.trimIndent(),
             )
@@ -139,10 +194,11 @@ class TvCastManager(
             if (castGen.isCurrent(myGen)) activeCastDevice = device
             Result.success("Casting to ${device.name}")
         } catch (e: kotlinx.coroutines.CancellationException) {
-            if (castGen.isCurrent(myGen)) stopLocalProxy()
+            if (castGen.isCurrent(myGen)) { activeSubtitleSrtUrl = null; subtitleServer.close(); stopLocalProxy() }
             throw e
         } catch (e: Exception) {
-            if (castGen.isCurrent(myGen)) stopLocalProxy()
+            com.substream.browser.model.AiTrace.log("CAST_ERR", "${e.javaClass.simpleName}: ${e.message?.take(80)}")
+            if (castGen.isCurrent(myGen)) { activeSubtitleSrtUrl = null; subtitleServer.close(); stopLocalProxy() }
             Result.failure(e)
         }
     }
@@ -151,6 +207,8 @@ class TvCastManager(
         castGen.next()
         val dev = activeCastDevice
         activeCastDevice = null
+        activeSubtitleSrtUrl = null
+        subtitleServer.close()
         stopLocalProxy()
         if (dev != null) {
             runCatching {
@@ -163,14 +221,18 @@ class TvCastManager(
                         </u:Stop>
                     """.trimIndent(),
                 )
-            }
+            }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
         }
     }
 
     fun release() {
         castGen.next()
+        activeSubtitleSrtUrl = null
+        subtitleServer.close()
         stopLocalProxy()
     }
+
+    private var proxyPool: java.util.concurrent.ThreadPoolExecutor? = null
 
     @Synchronized
     private fun startLocalProxy(video: VideoStream): String {
@@ -180,95 +242,137 @@ class TvCastManager(
         val server = ServerSocket(0)
         proxyServer = server
         proxyRunning = true
+        val pool = java.util.concurrent.ThreadPoolExecutor(
+            1, 8, 30L, java.util.concurrent.TimeUnit.SECONDS, java.util.concurrent.SynchronousQueue(),
+        )
+        proxyPool = pool
         val port = server.localPort
         val proxyBase = "http://$ip:$port"
+        val videoHost = runCatching { URI(video.url).host }.getOrNull()
+        val headMime = when (video.streamType.lowercase()) {
+            "hls" -> "application/vnd.apple.mpegurl"
+            "webm" -> "video/webm"
+            "mkv" -> "video/x-matroska"
+            else -> guessMimeType(video.url)
+        }
 
         thread(name = "SubStreamCastProxy", isDaemon = true) {
             while (proxyRunning && proxyGen.isCurrent(myProxyGen) && !server.isClosed) {
                 val client = runCatching { server.accept() }.getOrNull() ?: break
-                thread(isDaemon = true) {
-                    client.use { sock ->
-                        runCatching {
-                            val reader = BufferedReader(InputStreamReader(sock.getInputStream()))
-                            val reqLine = reader.readLine() ?: return@runCatching
-                            val reqTarget = reqLine.split(' ').getOrNull(1) ?: "/"
-                            var rangeHeader: String? = null
-                            while (true) {
-                                val line = reader.readLine() ?: break
-                                if (line.isEmpty()) break
-                                if (line.startsWith("Range:", ignoreCase = true)) {
-                                    rangeHeader = line.substringAfter(':').trim()
-                                }
-                            }
-                            val out = sock.getOutputStream()
-                            val isHead = reqLine.startsWith("HEAD", ignoreCase = true)
-                            if (video.url.startsWith("file://")) {
-                                val file = File(URI(video.url))
-                                val total = file.length()
-                                val ct = guessMimeType(file.name)
-                                serveLocalRange(out, total, ct, rangeHeader, isHead) { start, len ->
-                                    java.io.RandomAccessFile(file, "r").use { raf ->
-                                        raf.seek(start)
-                                        copyExact(raf, out, len)
+                try {
+                    pool.execute {
+                        client.use { sock ->
+                            runCatching {
+                                sock.soTimeout = 10_000
+                                val reader = BufferedReader(InputStreamReader(sock.getInputStream()))
+                                val reqLine = reader.readLine() ?: return@runCatching
+                                val reqTarget = reqLine.split(' ').getOrNull(1) ?: "/"
+                                var rangeHeader: String? = null
+                                var wantsCaptionInfo = false
+                                while (true) {
+                                    val line = reader.readLine() ?: break
+                                    if (line.isEmpty()) break
+                                    if (line.startsWith("Range:", ignoreCase = true)) {
+                                        rangeHeader = line.substringAfter(':').trim()
+                                    } else if (line.startsWith("getCaptionInfo.sec:", ignoreCase = true)) {
+                                        wantsCaptionInfo = true
                                     }
                                 }
-                            } else if (video.url.startsWith("content://")) {
-                                val uri = android.net.Uri.parse(video.url)
-                                val ct = context.contentResolver.getType(uri) ?: "video/mp4"
-                                val total = context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L
-                                if (total > 0L) {
+                                val out = sock.getOutputStream()
+                                val isHead = reqLine.startsWith("HEAD", ignoreCase = true)
+                                if (reqLine.startsWith("OPTIONS", ignoreCase = true)) {
+                                    out.write("HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, HEAD, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Accept-Encoding, Range\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                                    out.flush()
+                                    return@runCatching
+                                }
+                                if (isHead && wantsCaptionInfo && !activeSubtitleSrtUrl.isNullOrBlank()) {
+                                    val hdr = "HTTP/1.1 200 OK\r\nContent-Type: $headMime\r\nAccept-Ranges: bytes\r\n" +
+                                        "Access-Control-Allow-Origin: *\r\nCaptionInfo.sec: $activeSubtitleSrtUrl\r\nConnection: close\r\n\r\n"
+                                    out.write(hdr.toByteArray())
+                                    out.flush()
+                                    return@runCatching
+                                }
+                                if (video.url.startsWith("file://")) {
+                                    val file = File(URI(video.url))
+                                    val total = file.length()
+                                    val ct = guessMimeType(file.name)
                                     serveLocalRange(out, total, ct, rangeHeader, isHead) { start, len ->
-                                        context.contentResolver.openInputStream(uri)?.use { ins ->
-                                            var skipped = 0L
-                                            while (skipped < start) {
-                                                val s = ins.skip(start - skipped)
-                                                if (s <= 0) { if (ins.read() == -1) break else skipped++ } else skipped += s
-                                            }
-                                            copyStreamExact(ins, out, len)
+                                        java.io.RandomAccessFile(file, "r").use { raf ->
+                                            raf.seek(start)
+                                            copyExact(raf, out, len)
                                         }
                                     }
-                                } else {
-                                    val header = "HTTP/1.1 200 OK\r\nContent-Type: $ct\r\nConnection: close\r\n\r\n"
-                                    out.write(header.toByteArray())
-                                    if (!isHead) context.contentResolver.openInputStream(uri)?.use { it.copyTo(out, 65536) }
-                                    out.flush()
-                                }
-                            } else {
-                                val targetUrl = if (reqTarget.startsWith("/seg?u=")) {
-                                    java.net.URLDecoder.decode(reqTarget.removePrefix("/seg?u="), "UTF-8")
-                                } else {
-                                    video.url
-                                }
-                                val reqB = Request.Builder().url(targetUrl)
-                                video.headers.forEach { (k, v) -> if (k.isNotBlank() && v.isNotBlank()) reqB.header(k, v) }
-                                if (!rangeHeader.isNullOrBlank()) reqB.header("Range", rangeHeader)
-                                httpClient.newCall(reqB.build()).execute().use { resp ->
-                                    val ct = resp.header("Content-Type") ?: "video/mp4"
-                                    val isM3u8 = targetUrl.contains(".m3u8", true) || ct.contains("mpegurl", true)
-                                    if (isM3u8 && resp.isSuccessful) {
-                                        val rawBody = resp.body?.string().orEmpty()
-                                        val rewritten = rewriteHlsPlaylist(rawBody, targetUrl, proxyBase)
-                                        val bytes = rewritten.toByteArray(Charsets.UTF_8)
-                                        val hdr = "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
-                                        out.write(hdr.toByteArray())
-                                        if (!isHead) out.write(bytes)
-                                        out.flush()
+                                } else if (video.url.startsWith("content://")) {
+                                    val uri = android.net.Uri.parse(video.url)
+                                    val ct = context.contentResolver.getType(uri) ?: "video/mp4"
+                                    val total = context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L
+                                    if (total > 0L) {
+                                        serveLocalRange(out, total, ct, rangeHeader, isHead) { start, len ->
+                                            context.contentResolver.openInputStream(uri)?.use { ins ->
+                                                var skipped = 0L
+                                                while (skipped < start) {
+                                                    val s = ins.skip(start - skipped)
+                                                    if (s <= 0) { if (ins.read() == -1) break else skipped++ } else skipped += s
+                                                }
+                                                copyStreamExact(ins, out, len)
+                                            }
+                                        }
                                     } else {
-                                        val cl = resp.header("Content-Length")
-                                        val cr = resp.header("Content-Range")
-                                        val status = if (resp.code == 206) "206 Partial Content" else "200 OK"
-                                        val sb = StringBuilder("HTTP/1.1 $status\r\nContent-Type: $ct\r\nAccept-Ranges: bytes\r\n")
-                                        if (cl != null) sb.append("Content-Length: $cl\r\n")
-                                        if (cr != null) sb.append("Content-Range: $cr\r\n")
-                                        sb.append("Connection: close\r\n\r\n")
-                                        out.write(sb.toString().toByteArray())
-                                        if (!isHead) resp.body?.byteStream()?.use { it.copyTo(out, 65536) }
+                                        val header = "HTTP/1.1 200 OK\r\nContent-Type: $ct\r\nConnection: close\r\n\r\n"
+                                        out.write(header.toByteArray())
+                                        if (!isHead) context.contentResolver.openInputStream(uri)?.use { it.copyTo(out, 65536) }
                                         out.flush()
+                                    }
+                                } else {
+                                    val isSegProxy = reqTarget.startsWith("/seg?u=")
+                                    val targetUrl = if (isSegProxy) {
+                                        java.net.URLDecoder.decode(reqTarget.removePrefix("/seg?u="), "UTF-8")
+                                    } else {
+                                        video.url
+                                    }
+                                    if (isSegProxy && !com.substream.browser.data.InputSecurityGuard.isSafeWebMediaUrl(targetUrl, allowBlob = false)) {
+                                        out.write("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                                        out.flush()
+                                        return@runCatching
+                                    }
+                                    val targetHost = runCatching { URI(targetUrl).host }.getOrNull()
+                                    val sameOrigin = videoHost != null && targetHost != null && videoHost.equals(targetHost, ignoreCase = true)
+                                    val reqB = Request.Builder().url(targetUrl)
+                                    video.headers.forEach { (k, v) ->
+                                        val sensitive = k.equals("Cookie", true) || k.equals("Authorization", true)
+                                        if (k.isNotBlank() && v.isNotBlank() && (!sensitive || sameOrigin)) reqB.header(k, v)
+                                    }
+                                    if (!rangeHeader.isNullOrBlank()) reqB.header("Range", rangeHeader)
+                                    httpClient.newCall(reqB.build()).execute().use { resp ->
+                                        val ct = resp.header("Content-Type") ?: "video/mp4"
+                                        val isM3u8 = targetUrl.contains(".m3u8", true) || ct.contains("mpegurl", true)
+                                        if (isM3u8 && resp.isSuccessful) {
+                                            val rawBody = resp.body?.string().orEmpty()
+                                            val rewritten = rewriteHlsPlaylist(rawBody, targetUrl, proxyBase)
+                                            val bytes = rewritten.toByteArray(Charsets.UTF_8)
+                                            val hdr = "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
+                                            out.write(hdr.toByteArray())
+                                            if (!isHead) out.write(bytes)
+                                            out.flush()
+                                        } else {
+                                            val cl = resp.header("Content-Length")
+                                            val cr = resp.header("Content-Range")
+                                            val status = if (resp.code == 206) "206 Partial Content" else "200 OK"
+                                            val sb = StringBuilder("HTTP/1.1 $status\r\nContent-Type: $ct\r\nAccept-Ranges: bytes\r\n")
+                                            if (cl != null) sb.append("Content-Length: $cl\r\n")
+                                            if (cr != null) sb.append("Content-Range: $cr\r\n")
+                                            sb.append("Connection: close\r\n\r\n")
+                                            out.write(sb.toString().toByteArray())
+                                            if (!isHead) resp.body?.byteStream()?.use { it.copyTo(out, 65536) }
+                                            out.flush()
+                                        }
                                     }
                                 }
                             }
                         }
                     }
+                } catch (_: java.util.concurrent.RejectedExecutionException) {
+                    runCatching { client.close() }
                 }
             }
         }
@@ -347,6 +451,8 @@ class TvCastManager(
         proxyRunning = false
         runCatching { proxyServer?.close() }
         proxyServer = null
+        runCatching { proxyPool?.shutdownNow() }
+        proxyPool = null
     }
 
     private fun parseDeviceDescription(locationUrl: String): TvCastDevice? = runCatching {
@@ -367,14 +473,71 @@ class TvCastManager(
         val controlPath = Regex("<controlURL>(.*?)</controlURL>", RegexOption.DOT_MATCHES_ALL)
             .find(serviceBlock)?.groupValues?.getOrNull(1)?.trim() ?: return null
 
+        val manufacturer = Regex("<manufacturer>(.*?)</manufacturer>", RegexOption.DOT_MATCHES_ALL)
+            .find(xml)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+        val modelName = Regex("<modelName>(.*?)</modelName>", RegexOption.DOT_MATCHES_ALL)
+            .find(xml)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+        val udn = Regex("<UDN>(.*?)</UDN>", RegexOption.DOT_MATCHES_ALL)
+            .find(xml)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+
         val absControl = URI(locationUrl).resolve(controlPath).toString()
         TvCastDevice(
             id = absControl,
             name = friendlyName,
             controlUrl = absControl,
             host = URI(locationUrl).host.orEmpty(),
+            manufacturer = manufacturer,
+            modelName = modelName,
+            udn = udn,
         )
     }.getOrNull()
+
+    /** Polls UPnP GetPositionInfo + GetTransportInfo to detect TV-remote Pause/Seek/Forward changes. */
+    suspend fun pollPlaybackStatus(device: TvCastDevice): DlnaPlaybackStatus? = withContext(Dispatchers.IO) {
+        runCatching {
+            val posXml = sendSoapResponse(
+                device.controlUrl,
+                "GetPositionInfo",
+                """<u:GetPositionInfo xmlns:u="urn:schemas-upnp-org:service:AVTransport:1"><InstanceID>0</InstanceID></u:GetPositionInfo>""",
+            )
+            val trXml = sendSoapResponse(
+                device.controlUrl,
+                "GetTransportInfo",
+                """<u:GetTransportInfo xmlns:u="urn:schemas-upnp-org:service:AVTransport:1"><InstanceID>0</InstanceID></u:GetTransportInfo>""",
+            )
+            val rel = Regex("<RelTime>(.*?)</RelTime>").find(posXml)?.groupValues?.getOrNull(1).orEmpty()
+            val dur = Regex("<TrackDuration>(.*?)</TrackDuration>").find(posXml)?.groupValues?.getOrNull(1).orEmpty()
+            val state = Regex("<CurrentTransportState>(.*?)</CurrentTransportState>").find(trXml)?.groupValues?.getOrNull(1).orEmpty()
+            DlnaPlaybackStatus(state, parseHmsMs(rel), parseHmsMs(dur))
+        }.getOrNull()
+    }
+
+    private fun parseHmsMs(hms: String): Long {
+        val parts = hms.trim().split(':')
+        if (parts.size != 3) return 0L
+        val h = parts[0].toLongOrNull() ?: return 0L
+        val m = parts[1].toLongOrNull() ?: return 0L
+        val s = parts[2].substringBefore('.').toLongOrNull() ?: return 0L
+        return (h * 3600L + m * 60L + s) * 1000L
+    }
+
+    private fun sendSoapResponse(controlUrl: String, action: String, bodyXml: String): String {
+        val envelope = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">
+              <s:Body>$bodyXml</s:Body>
+            </s:Envelope>
+        """.trimIndent()
+        val req = Request.Builder()
+            .url(controlUrl)
+            .header("SOAPACTION", "\"urn:schemas-upnp-org:service:AVTransport:1#$action\"")
+            .post(envelope.toRequestBody("text/xml; charset=utf-8".toMediaType()))
+            .build()
+        return httpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) error("TV returned HTTP ${resp.code}")
+            resp.body?.string().orEmpty()
+        }
+    }
 
     private fun sendSoap(controlUrl: String, action: String, bodyXml: String) {
         val envelope = """

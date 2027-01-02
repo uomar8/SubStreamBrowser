@@ -166,13 +166,15 @@ fun PlayerScreen(
     val scope = rememberCoroutineScope()
 
     val playerSnap by playerEngine.snapshot.collectAsStateWithLifecycle()
+    val isRemoteCasting by playerEngine.isRemoteCasting.collectAsStateWithLifecycle()
+    LaunchedEffect(isRemoteCasting) { if (isRemoteCasting) Toast.makeText(context, "Casting to Google Cast device", Toast.LENGTH_SHORT).show() }
     val exoPlayer = playerEngine.exoPlayer
 
     var chosenVideoId by rememberSaveable { mutableStateOf<String?>(null) }
     var chosenSubId by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(mediaState.activeVideoId) {
         val active = mediaState.activeVideoId
-        if (active != null && active != chosenVideoId) chosenVideoId = active
+        if (active == null && playerSnap.loadedVideoId == null) chosenVideoId = null else if (active != null && active != chosenVideoId) chosenVideoId = active
     }
     val repoSelectedSubId = remember(mediaState.subtitles) {
         mediaState.subtitles.firstOrNull { it.isSelected }?.id
@@ -181,10 +183,10 @@ fun PlayerScreen(
         if (repoSelectedSubId != null && repoSelectedSubId != chosenSubId) chosenSubId = repoSelectedSubId
     }
 
-    val selectedVideo = remember(mediaState.videos, chosenVideoId, playerSnap.loadedVideoId) {
+    val selectedVideo = remember(mediaState.videos, mediaState.activeVideoId, chosenVideoId, playerSnap.loadedVideoId) {
         mediaState.videos.firstOrNull { it.id == chosenVideoId }
             ?: mediaState.videos.firstOrNull { it.id == playerSnap.loadedVideoId }
-            ?: mediaState.bestVideo
+            ?: mediaState.activeVideoId?.let { id -> mediaState.videos.firstOrNull { it.id == id } }
     }
     val selectedSubtitle = remember(mediaState.subtitles, mediaState.selectedSubtitleId, mediaState.subtitlesDisabledByUser, chosenSubId) {
         if (mediaState.subtitlesDisabledByUser) null
@@ -271,11 +273,9 @@ fun PlayerScreen(
         }
     }
 
-    LaunchedEffect(currentPosMs) { coordinator.onPositionTick(currentPosMs) }
-    LaunchedEffect(asrEnabled) {
-        playerEngine.whisperAudioTap.setWindowSeconds(coordinator.whisperEngine.tuningConfig().whisperWindowSec)
-    }
-    LaunchedEffect(asrEnabled, targetLang.code, selectedVideo?.id, settings.translationEngineMode) {
+    LaunchedEffect(currentPosMs) { coordinator.onPositionTick(currentPosMs) }; LaunchedEffect(displayMode, targetLang.code) { playerEngine.setCastSubtitleMeta(displayMode, targetLang.code) }
+    val aiTuningCfg by remember(context) { (context.applicationContext as com.substream.browser.SubStreamApp).container.aiModelManager.tuning.config }.collectAsStateWithLifecycle()
+    LaunchedEffect(asrEnabled, targetLang.code, selectedVideo?.id, settings.translationEngineMode, aiTuningCfg.subtitleAudioMode) {
         coordinator.syncAsrSession(
             enabled = asrEnabled,
             video = selectedVideo,
@@ -375,102 +375,30 @@ fun PlayerScreen(
     }
 
     val scannedLocalSubVideos = remember { mutableSetOf<String>() }
-    LaunchedEffect(selectedVideo?.id) {
-        val video = selectedVideo ?: return@LaunchedEffect
-        val isLocal = video.url.startsWith("content://") || video.url.startsWith("file://")
-        if (!isLocal || video.url.contains("/torrent_streams/") || !scannedLocalSubVideos.add(video.id)) return@LaunchedEffect
-        val matches = com.substream.browser.subtitle.LocalSubtitleMatcher.findForVideo(
-            context = context,
-            videoUri = Uri.parse(video.url),
-            videoTitleHint = video.label,
-        )
-        if (matches.isNotEmpty()) {
-            val existingLabels = mediaState.subtitles.map { it.label }.toSet()
-            var firstAddedId: String? = null
-            var preferredId: String? = null
-            matches.forEach { cand ->
-                if (cand.displayLabel !in existingLabels) {
-                    val added = repository.addLocalSubtitle(
-                        label = cand.displayLabel,
-                        format = cand.format,
-                        content = cand.content,
-                        lang = cand.langCode,
-                        autoSelect = false,
-                    )
-                    if (firstAddedId == null) firstAddedId = added.id
-                    if (preferredId == null && cand.langCode != targetLang.code) {
-                        preferredId = added.id
-                    }
-                }
-            }
-            val pickId = preferredId ?: firstAddedId
-            if (pickId != null && chosenSubId == null && !mediaState.subtitlesDisabledByUser) {
-                chosenSubId = pickId
-            }
-            Toast.makeText(context, "Found ${matches.size} local subtitle(s)", Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    // Load video into persistent PlayerEngine (with Auto-Resume from saved position!)
-    LaunchedEffect(selectedVideo?.id, selectedVideo?.companionAudioUrl) {
-        val video = selectedVideo ?: return@LaunchedEffect
-        com.substream.browser.model.AiTrace.log(
-            "LINK_PLAYER_VIDEO",
-            "type=${video.streamType} src=${video.source} action=${if (video.streamType == "torrent") "open_torrent" else "load_engine"}",
-        )
-        if (video.streamType == "torrent") {
-            // Never auto-start a fallback .torrent/.magnet from LaunchedEffect;
-            // explicit user clicks start torrents via DownloadsScreen / MainActivity.
-            return@LaunchedEffect
-        }
-        if (!video.url.startsWith("http://127.0.0.1") && !video.url.contains("/torrent_streams/") &&
-            (video.id == chosenVideoId || video.id == mediaState.activeVideoId)
-        ) {
-            onStopTorrentStream()
-        }
-        val meta = resumeStore.getMeta(resumeKey)
-        val savedPos = if (mediaState.lastPlayingPositionMs > 0L) {
-            mediaState.lastPlayingPositionMs
-        } else {
-            meta.positionMs
-        }
-        if (savedPos > 0L) {
-            subOffsetMs = meta.subOffsetMs
-        }
-        if (chosenSubId == null && !mediaState.subtitlesDisabledByUser && meta.subLang.isNotBlank()) {
-            mediaState.subtitles.firstOrNull { it.lang.equals(meta.subLang, ignoreCase = true) }?.id?.let {
-                chosenSubId = it
-            }
-        }
-        resumedFromMs = if (playerSnap.loadedVideoId != video.id && savedPos > 5_000L && mediaState.lastPlayingPositionMs == 0L) {
-            savedPos
-        } else null
-        playerEngine.loadVideoIfNeeded(
-            video = video,
-            startPosMs = savedPos,
-            autoPlay = true,
-        )
-    }
-
-    // Periodically persist playback position for Auto-Resume (every ~5s while playing)
-    LaunchedEffect(resumeKey, isPlaying) {
-        if (resumeKey.isBlank()) return@LaunchedEffect
-        while (true) {
-            delay(5000)
-            val snap = playerEngine.snapshot.value
-            if (snap.loadedVideoId != null && snap.durationMs >= 60_000L) {
-                resumeStore.savePosition(
-                    key = resumeKey,
-                    positionMs = snap.currentPosMs,
-                    durationMs = snap.durationMs,
-                    subOffsetMs = subOffsetMs,
-                    subLang = selectedSubtitle?.lang.orEmpty(),
-                )
-            }
-        }
-    }
-
-    // Adaptive buffer sizing + optional auto-pause while buffering / caching / translating (reactive, with 3s/8s hysteresis)
+    PlayerLocalSubtitleScanEffect(
+        context = context,
+        selectedVideo = selectedVideo,
+        mediaState = mediaState,
+        repository = repository,
+        targetLangCode = targetLang.code,
+        chosenSubId = chosenSubId,
+        scannedLocalSubVideos = scannedLocalSubVideos,
+        onPickSubId = { chosenSubId = it },
+    )
+    PlayerVideoLoadEffect(
+        selectedVideo = selectedVideo,
+        mediaState = mediaState,
+        playerSnap = playerSnap,
+        playerEngine = playerEngine,
+        resumeStore = resumeStore,
+        resumeKey = resumeKey,
+        chosenVideoId = chosenVideoId,
+        chosenSubId = chosenSubId,
+        onStopTorrentStream = onStopTorrentStream,
+        onSetSubOffsetMs = { subOffsetMs = it },
+        onPickSubId = { chosenSubId = it },
+        onSetResumedFromMs = { resumedFromMs = it },
+    )
     var autoPausedByBufferGuard by remember { mutableStateOf(false) }
     PlayerAdaptiveBufferEffect(
         selectedVideo = selectedVideo,
@@ -480,19 +408,18 @@ fun PlayerScreen(
         onAutoPausedChange = { autoPausedByBufferGuard = it },
         autoPausedByBufferGuard = { autoPausedByBufferGuard },
     )
-
-    // Sleep timer countdown
-    LaunchedEffect(sleepTimerRemainingSec) {
-        if (sleepTimerRemainingSec > 0) {
-            delay(1000)
-            val next = sleepTimerRemainingSec - 1
-            sleepTimerRemainingSec = next
-            if (next == 0) {
-                playerEngine.stopPlaybackAndBuffering()
-                Toast.makeText(context, "Sleep timer finished — playback stopped.", Toast.LENGTH_LONG).show()
-            }
-        }
-    }
+    PlayerResumeAndSleepEffects(
+        context = context,
+        resumeKey = resumeKey,
+        isPlaying = isPlaying,
+        playerEngine = playerEngine,
+        coordinator = coordinator,
+        resumeStore = resumeStore,
+        subOffsetMs = subOffsetMs,
+        selectedSubtitle = selectedSubtitle,
+        sleepTimerRemainingSec = sleepTimerRemainingSec,
+        onSleepTimerTick = { sleepTimerRemainingSec = it },
+    )
 
     // Auto-hide HUD in fullscreen after 3.5 seconds while playing
     LaunchedEffect(isFullscreen, showOverlayHud, isPlaying) {
@@ -507,10 +434,10 @@ fun PlayerScreen(
     LaunchedEffect(seekFeedback) { if (seekFeedback != null) { delay(800); seekFeedback = null } }
 
     val subInlineLen = selectedSubtitle?.inlineContent?.length ?: 0
-    LaunchedEffect(selectedSubtitle?.id, subInlineLen, settings.cleanSubtitleAds) {
+    LaunchedEffect(selectedSubtitle?.id, subInlineLen, settings.cleanSubtitleAds, settings.autoTranslate, settings.aiFeaturesEnabled) {
         val track = selectedSubtitle
-        val subKey = track?.let { "${it.id}:$subInlineLen:${settings.cleanSubtitleAds}" }
-        com.substream.browser.model.AiTrace.log("LINK_PLAYER_SUB", if (track == null) "cleared" else "fmt=${track.format} src=${track.source} lang=${track.lang} inline=${subInlineLen}B")
+        val subKey = track?.let { "${it.id}:$subInlineLen:${settings.cleanSubtitleAds}:${settings.autoTranslate && settings.aiFeaturesEnabled}" }
+        com.substream.browser.model.AiTrace.log("LINK_PLAYER_SUB", if (track == null) "cleared" else "fmt=${track.format} src=${track.source} lang=${track.lang} inline=${subInlineLen}chars")
         coordinator.loadAndTranslateSubtitle(track, subKey, settings.cleanSubtitleAds, settings.autoTranslate, targetLang.code, settings.parsedGlossary(), settings.translationEngineMode)
     }
 
@@ -626,6 +553,8 @@ fun PlayerScreen(
                     durationMs = durationMs,
                     playbackSpeed = playbackSpeed,
                     onSeekFeedback = { seekFeedback = it },
+                    onTogglePlayPause = { coordinator.togglePlayPause() },
+                    uiSnapshotProvider = { coordinator.uiControlSnapshot() },
                 )
             }
         }
@@ -648,6 +577,8 @@ fun PlayerScreen(
             sleepTimerRemainingSec = sleepTimerRemainingSec,
             onSeekFeedback = { seekFeedback = it },
             onEnterFullscreen = { onToggleFullscreen(true) },
+            onTogglePlayPause = { coordinator.togglePlayPause() },
+            uiSnapshotProvider = { coordinator.uiControlSnapshot() },
         )
 
         // 2-Tab Portrait Layout: Controls vs full-height synced Subtitles list
@@ -705,10 +636,7 @@ fun PlayerScreen(
                 },
                 subtitles = mediaState.subtitles,
                 selectedSubtitle = selectedSubtitle,
-                onSelectSubtitle = { id ->
-                    chosenSubId = id
-                    repository.selectSubtitle(id)
-                },
+                onSelectSubtitle = { id -> com.substream.browser.model.AiTrace.traceUiClick("sub_select", { coordinator.uiControlSnapshot() }) { chosenSubId = id; repository.selectSubtitle(id) } },
                 onOpenLocalSubtitle = { localSubLauncher.launch(arrayOf("text/*", "application/x-subrip", "*/*")) },
                 targetLang = targetLang,
                 onSelectTargetLang = { newCode ->
@@ -739,24 +667,21 @@ fun PlayerScreen(
                 translateProgress = translateProgress,
                 statusMessage = statusMessage,
                 cues = cues,
-                onTranslate = {
-                    coordinator.retranslateCurrentCues(
-                        cues = cues,
-                        targetLangCode = targetLang.code,
-                        sourceLangCode = selectedSubtitle?.lang ?: "auto",
-                        trackCacheId = selectedSubtitle?.url,
-                        glossary = settings.parsedGlossary(),
-                        engineMode = settings.translationEngineMode,
-                        targetDisplayName = targetLang.displayName,
-                    )
-                },
-                onCancelTranslation = { coordinator.cancelTranslation() },
+                onTranslate = { com.substream.browser.model.AiTrace.traceUiClick("trans_btn", { coordinator.uiControlSnapshot() }) { coordinator.retranslateCurrentCues(cues = cues, targetLangCode = targetLang.code, sourceLangCode = selectedSubtitle?.lang ?: "auto", trackCacheId = selectedSubtitle?.url, glossary = settings.parsedGlossary(), engineMode = settings.translationEngineMode, targetDisplayName = targetLang.displayName) } },
+                onCancelTranslation = { com.substream.browser.model.AiTrace.traceUiClick("trans_cancel", { coordinator.uiControlSnapshot() }) { coordinator.cancelTranslation() } },
                 pageTitle = mediaState.pageTitle,
                 displayMode = displayMode,
                 onSelectDisplayMode = { displayMode = it },
                 onOpenStyleSheet = { showStyleSheet = true },
                 subOffsetMs = subOffsetMs,
-                onChangeSubOffset = { subOffsetMs = it },
+                onChangeSubOffset = { nextOff ->
+                    subOffsetMs = nextOff
+                    com.substream.browser.model.AiTrace.recordEvent("UI", "SUB_OFFSET", kv = "offsetMs=$nextOff")
+                    val snap = playerEngine.snapshot.value
+                    if (resumeKey.isNotBlank() && snap.durationMs >= 60_000L) {
+                        resumeStore.savePosition(resumeKey, snap.currentPosMs, snap.durationMs, nextOff, selectedSubtitle?.lang.orEmpty())
+                    }
+                },
                 onUpdateCues = { playerEngine.updateCues(it) },
                 downloadManager = downloadManager,
                 settings = settings,

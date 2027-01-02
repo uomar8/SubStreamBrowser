@@ -11,6 +11,7 @@ data class BatchParseResult(
  * rejects empty or repetition-looping outputs, and reports exact `failedIds` for per-cue fallback.
  */
 object LlmBatchOutputParser {
+    private val THINK_REGEX = Regex("""<think>.*?(?:</think>|$)""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
     private val TAG_REGEX = Regex("""<(\d+)>(.*?)</\1>""", RegexOption.DOT_MATCHES_ALL)
     private val BRACKET_REGEX = Regex("""^\s*\[(\d+)]\s*(.+)$""", RegexOption.MULTILINE)
     private val REPEAT_REGEX = Regex("""(.{8,}?)\1{3,}""")
@@ -18,7 +19,7 @@ object LlmBatchOutputParser {
     fun parse(rawOutput: String, expectedIds: List<Int>): BatchParseResult {
         val expectedSet = expectedIds.toSet()
         val found = linkedMapOf<Int, String>()
-        val cleaned = rawOutput.trim()
+        val cleaned = THINK_REGEX.replace(rawOutput, "").trim()
 
         for (m in TAG_REGEX.findAll(cleaned)) {
             val id = m.groupValues[1].toIntOrNull() ?: continue

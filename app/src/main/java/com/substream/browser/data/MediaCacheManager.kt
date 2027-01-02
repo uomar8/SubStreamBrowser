@@ -29,18 +29,24 @@ object MediaCacheManager {
     @Volatile private var simpleCache: SimpleCache? = null
     @Volatile private var configuredLimitMb: Int = -1
 
-    private const val AUTO_DEFAULT_CACHE_MB = 1024
     private const val CACHE_FRAGMENT_BYTES = 5L * 1024L * 1024L // 5 MB chunks (NewPipe pattern)
 
-    fun resolveLimitMb(limitMb: Int): Int = if (limitMb < 0) AUTO_DEFAULT_CACHE_MB else limitMb
+    fun resolveAutoLimitMb(context: Context): Int = runCatching {
+        val freeBytes = android.os.StatFs(context.applicationContext.cacheDir.absolutePath).availableBytes
+        com.substream.browser.player.AdaptiveBudgets.mediaCacheAutoLimitMb(freeBytes)
+    }.getOrDefault(512)
+
+    fun resolveLimitMb(limitMb: Int, context: Context? = null): Int =
+        if (limitMb < 0) context?.let(::resolveAutoLimitMb) ?: 512 else limitMb
 
     @Synchronized
     fun getOrInitCache(context: Context, limitMb: Int): SimpleCache? {
-        val effectiveMb = resolveLimitMb(limitMb)
+        val effectiveMb = resolveLimitMb(limitMb, context)
         if (effectiveMb <= 0) {
             simpleCache?.let { runCatching { it.release() } }
             simpleCache = null
             configuredLimitMb = -1
+            clearOrphanedMediaCacheDir(context)
             return null
         }
         val existing = simpleCache
@@ -64,12 +70,43 @@ object MediaCacheManager {
         }.getOrNull()
     }
 
+    private const val EPHEMERAL_AUDIO_RING_MB = 96
+
+    @Synchronized
+    fun clearOrphanedMediaCacheDir(context: Context) {
+        if (simpleCache != null) return
+        val dir = File(context.applicationContext.cacheDir, "media_cache")
+        if (dir.isDirectory) {
+            runCatching { dir.deleteRecursively() }
+        }
+    }
+
+    val sharedCacheKeyFactory = androidx.media3.datasource.cache.CacheKeyFactory { dataSpec ->
+        dataSpec.key ?: dataSpec.uri.toString()
+    }
+
+    /** Returns a strictly read-only CacheDataSource.Factory sharing the main player's SimpleCache (zero competing HTTP sockets). */
+    fun wrapReadOnlyCacheFactory(
+        context: Context,
+        fallbackFactory: DataSource.Factory? = null,
+    ): DataSource.Factory? {
+        val cache = simpleCache ?: return fallbackFactory
+        return CacheDataSource.Factory()
+            .setCache(cache)
+            .setUpstreamDataSourceFactory(fallbackFactory)
+            .setCacheWriteDataSinkFactory(null)
+            .setCacheKeyFactory(sharedCacheKeyFactory)
+            .setFlags(CacheDataSource.FLAG_BLOCK_ON_CACHE)
+    }
+
     fun wrapDataSourceFactory(
         context: Context,
         upstreamFactory: DataSource.Factory,
         limitMb: Int,
+        allowEphemeralForAudioAi: Boolean = false,
     ): DataSource.Factory {
-        val cache = getOrInitCache(context, limitMb) ?: return upstreamFactory
+        val effectiveLimit = if (limitMb == 0 && allowEphemeralForAudioAi) EPHEMERAL_AUDIO_RING_MB else limitMb
+        val cache = getOrInitCache(context, effectiveLimit) ?: return upstreamFactory
         val sinkFactory = androidx.media3.datasource.cache.CacheDataSink.Factory()
             .setCache(cache)
             .setFragmentSize(CACHE_FRAGMENT_BYTES)
@@ -77,6 +114,7 @@ object MediaCacheManager {
             .setCache(cache)
             .setUpstreamDataSourceFactory(upstreamFactory)
             .setCacheWriteDataSinkFactory(sinkFactory)
+            .setCacheKeyFactory(sharedCacheKeyFactory)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
     }
 
@@ -102,6 +140,7 @@ object MediaCacheManager {
             val torrentDir = File(appCtx.filesDir, "torrent_streams")
             torrentDir.listFiles()?.forEach { it.deleteRecursively() }
         }
+        com.substream.browser.model.AiTrace.log("CACHE", "clearAll completed")
     }
 
     private fun dirSizeBytes(dir: File): Long {

@@ -64,7 +64,7 @@ object LocalVideoScanner {
                     result.add(LocalVideoItem(id, uri, name, folder, dur, size, date))
                 }
             }
-        }
+        }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
         result
     }
 }

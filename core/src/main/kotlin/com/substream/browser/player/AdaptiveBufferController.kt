@@ -72,14 +72,15 @@ object AdaptiveBufferController {
         }
 
         val clampedTotal = bufferSec.coerceIn(45, inputs.maxBufferCapSec.coerceIn(45, 600))
-        // Kodi 75% Front / 25% Back-Buffer Split (at least 30s back, capped at 150s)
-        val backSec = (clampedTotal * 0.25f).roundToInt().coerceIn(30, 150)
+        // Kodi 75% Front / 25% Back-Buffer Split (never exceed clampedTotal)
+        val backSec = (clampedTotal * 0.25f).roundToInt().coerceIn(15, minOf(150, clampedTotal / 3))
         val frontSec = (clampedTotal - backSec).coerceAtLeast(30)
 
         val resumeSec = when {
-            ratio < 1.2f || aiSlow -> 20
-            ratio < 2.0f -> 12
-            else -> 6
+            ratio < 1.2f -> 15
+            aiSlow -> 10
+            ratio < 2.0f -> 8
+            else -> 5
         }
 
         val cacheMb = when {

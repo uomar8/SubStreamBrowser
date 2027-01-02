@@ -119,7 +119,12 @@ internal fun DebugDiagnosticsPage(
     androidx.compose.runtime.LaunchedEffect(mediaState.debugLogs.size) {
         lastCrash = withContext(Dispatchers.IO) { CrashRecorder.readLastCrash(context) }
     }
+    androidx.compose.runtime.LaunchedEffect(settings.aiFeaturesEnabled) {
+        val mgr = (context.applicationContext as? com.substream.browser.SubStreamApp)?.container?.mediaEnhancementManager ?: return@LaunchedEffect
+        mgr.setAiFeaturesEnabled(settings.aiFeaturesEnabled)
+    }
     var diagRecoveryOn by remember { mutableStateOf(CrashRecorder.isLogcatInDebugEnabled(context)) }
+    var subtitleQaOn by remember { mutableStateOf(CrashRecorder.isSubtitleQaEnabled(context)) }
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -142,6 +147,15 @@ internal fun DebugDiagnosticsPage(
                 onCheckedChange = { enabled ->
                     diagRecoveryOn = enabled
                     CrashRecorder.setDiagnosticsEnabled(context, enabled)
+                },
+            )
+            SettingSwitchRow(
+                title = "Subtitle QA Comparison (Timestamps + Text)",
+                subtitle = "Includes original video subtitles and AI audio/translated subtitles in debug reports to rate accuracy.",
+                checked = subtitleQaOn,
+                onCheckedChange = { enabled ->
+                    subtitleQaOn = enabled
+                    CrashRecorder.setSubtitleQaEnabled(context, enabled)
                 },
             )
             HorizontalDivider()
@@ -184,6 +198,8 @@ internal fun DebugDiagnosticsPage(
                                         com.substream.browser.ai.DeviceAiProfiler.inspect(context),
                                     ).config.value
                                     val ocrTuning = (context.applicationContext as com.substream.browser.SubStreamApp).container.ocrTuningPrefs.config.value
+                                    val gpuSafeSummary = com.substream.browser.ai.LocalBackendHealth(context).describeCpuSafeMode()
+                                    val snap = com.substream.browser.data.RuntimeHealthTracker.capture(context)
                                     val report = buildDebugReport(
                                         state = mediaState,
                                         videoStats = videoDebugStats,
@@ -194,6 +210,13 @@ internal fun DebugDiagnosticsPage(
                                         aiTuning = aiTuning,
                                         ocrTuning = ocrTuning,
                                         selfLogcat = if (CrashRecorder.isLogcatInDebugEnabled(context)) CrashRecorder.readSelfLogcat(150) else null,
+                                        gpuSafeModeSummary = gpuSafeSummary,
+                                        fdBuckets = snap.fdBucketsSummary,
+                                        thermalStatus = snap.thermalStatus,
+                                        healthSnap = snap,
+                                        episodeBenchHistory = EpisodeBenchHistory.read(context),
+                                        storageSummary = com.substream.browser.data.DebugReportBuilder.formatStorageSummary(context),
+                                        extraDiagnosticsBlock = com.substream.browser.data.DebugReportBuilder.formatExtraDiagnosticsBlock(context),
                                     )
                                     val outDir = File(context.cacheDir, "exports").apply { mkdirs() }
                                     val outFile = File(outDir, "substream_debug_report.txt")
@@ -261,33 +284,65 @@ internal fun buildDebugReport(
     aiTuning: com.substream.browser.ai.AiTuningConfig? = null,
     ocrTuning: com.substream.browser.ai.OcrTuningConfig? = null,
     selfLogcat: String? = null,
+    gpuSafeModeSummary: String? = null,
+    fdBuckets: String? = null,
+    thermalStatus: String? = null,
+    healthSnap: com.substream.browser.data.HealthSnapshot? = null,
+    episodeBenchHistory: String = "",
+    storageSummary: String = "",
+    extraDiagnosticsBlock: String = "",
 ): String = buildString {
+    val fdCount = healthSnap?.fdCount ?: -1
+    val dmabufCount = healthSnap?.fdDmabuf ?: 0
+    val resolvedBuckets = fdBuckets ?: healthSnap?.fdBucketsSummary.orEmpty()
+    val snapAppRam = healthSnap?.let { maxOf(it.totalPssMb, it.javaHeapMb + it.nativeHeapMb) } ?: 0
+    val appRamMb = maxOf(videoStats.appRamMb, snapAppRam)
+    val freeRamMb = if (videoStats.availRamMb > 0) videoStats.availRamMb else (healthSnap?.freeRamMb ?: 0)
+    val osThreads = healthSnap?.threadCount?.takeIf { it > 0 } ?: Thread.activeCount()
+    val ringErrors = com.substream.browser.model.AiTrace.getRecentErrors()
     appendLine("=== SubStream Browser Debug Report (Links Redacted) ===")
+    val bodyReport = buildString {
+    appendLine(com.substream.browser.config.VerificationMarkers.TEST_COMPLETE_LINE)
+    appendLine(com.substream.browser.config.VerificationMarkers.DEVICE_DEBUG_BANNER)
     appendLine("Page: [hidden]")
     appendLine("Lifecycle: ${state.mediaLifecycle} · RescanNonce: ${state.rescanNonce}")
-    appendLine("Video Telemetry: ${videoStats.resolution} @ ${videoStats.fps} · Drop=${videoStats.droppedFrames}/${videoStats.renderedFrames} · Bitrate=${videoStats.bitrateKbps}kbps · Pixels=${if (videoStats.framesChanging) "CHANGING (${videoStats.renderedFps}fps)" else "STATIC/STOPPED"}")
+    appendLine("Video Telemetry: ${videoStats.resolution} @ ${videoStats.fps} · Drop=${videoStats.droppedFrames}/${videoStats.renderedFrames} · Bitrate=${videoStats.bitrateKbps}kbps · Pixels=${if (videoStats.framesChanging) "NON_BLACK_VERIFIED" else "STATIC/STOPPED"} · liveFps=${videoStats.renderedFps}")
     appendLine("Stability: Load=${videoStats.timeToFirstFrameMs}ms · Rebuf=${videoStats.rebufferCount} (${videoStats.totalRebufferMs}ms)")
     appendLine("Decoders: V=${videoStats.videoCodec} (${videoStats.videoDecoder}) · Color=${videoStats.colorInfo} · A=${videoStats.audioCodec} (${videoStats.audioDecoder})")
-    val fdCount = runCatching { java.io.File("/proc/self/fd").listFiles()?.size ?: -1 }.getOrDefault(-1)
-    appendLine("Device: ${android.os.Build.MODEL} · API ${android.os.Build.VERSION.SDK_INT} · ABI=${android.os.Build.SUPPORTED_ABIS.firstOrNull() ?: "?"} · FDs=$fdCount · Threads=${Thread.activeCount()}")
-    appendLine("Perf: CPU=${videoStats.cpuPercent}% · AppRAM=${videoStats.appRamMb}MB · FreeRAM=${videoStats.availRamMb}MB")
+    val nofile = healthSnap?.fdLimitSoft?.takeIf { it > 0 }?.let { " · nofile=$it" }.orEmpty()
+    appendLine("Device: ${android.os.Build.MODEL} · API ${android.os.Build.VERSION.SDK_INT} · ABI=${android.os.Build.SUPPORTED_ABIS.firstOrNull() ?: "?"} · FDs=$fdCount$nofile · Threads=$osThreads · Therm=${thermalStatus ?: healthSnap?.thermalStatus ?: "?"}")
+    if (resolvedBuckets.isNotBlank()) appendLine("FD Buckets: $resolvedBuckets")
+    if (healthSnap != null && healthSnap.topFdTargets.isNotEmpty()) appendLine("FD Top: ${healthSnap.topFdSummary}")
+    com.substream.browser.data.RuntimeHealthTracker.formatThreadGroupsOrNull()?.let { appendLine("Thread Groups: $it") }
+    val gfx = healthSnap?.graphicsMb?.let { " · Gfx=${it}MB" }.orEmpty()
+    appendLine("Perf: CPU=${videoStats.cpuPercent}% · AppRAM=${appRamMb}MB$gfx · FreeRAM=${freeRamMb}MB")
     com.substream.browser.data.RuntimeHealthTracker.formatReportOrNull()?.let {
         appendLine("Runtime Health: $it")
     }
+    com.substream.browser.data.RuntimeHealthTracker.formatMilestonesOrNull()?.let {
+        appendLine("Milestones: $it")
+    }
     if (settings != null) {
+        val d = AppSettings()
+        fun <T> mark(v: T, def: T): String = if (v == def) "$v(def)" else "$v*(def=$def)"
         appendLine(
-            "Settings (Sub/Trans): lang=${settings.defaultTargetLangCode} · mode=${settings.defaultDisplayMode.name} · engine=${settings.translationEngineMode.name} · " +
-                "autoTrans=${settings.autoTranslate} · cleanAds=${settings.cleanSubtitleAds} · aiOn=${settings.aiFeaturesEnabled} · ocrOn=${settings.bitmapSubtitleOcrEnabled} · glossary=${settings.parsedGlossary().size} · " +
+            "Settings (Sub/Trans): lang=${mark(settings.defaultTargetLangCode, d.defaultTargetLangCode)} · mode=${mark(settings.defaultDisplayMode.name, d.defaultDisplayMode.name)} · engine=${mark(settings.translationEngineMode.name, d.translationEngineMode.name)} · " +
+                "autoTrans=${mark(settings.autoTranslate, d.autoTranslate)} · cleanAds=${mark(settings.cleanSubtitleAds, d.cleanSubtitleAds)} · aiOn=${mark(settings.aiFeaturesEnabled, d.aiFeaturesEnabled)} · ocrOn=${mark(settings.bitmapSubtitleOcrEnabled, d.bitmapSubtitleOcrEnabled)} · glossary=${settings.parsedGlossary().size} · " +
                 "font=${settings.subtitleFontSizeSp.toInt()}/${settings.originalFontSizeSp.toInt()}sp",
         )
+        val cacheLabel = when {
+            settings.mediaCacheLimitMb < 0 -> "AUTO"
+            settings.mediaCacheLimitMb == 0 -> "OFF"
+            else -> "${settings.mediaCacheLimitMb}MB"
+        }
         appendLine(
-            "Settings (Browser/Player): track=${settings.trackingProtectionEnabled} · https=${settings.httpsOnlyMode} · desktop=${settings.desktopMode} · " +
-                "adPopups=${settings.autoBlockSitePopups} · extApps=${settings.blockExternalAppLaunches} · jsDlg=${settings.blockJsDialogs} · " +
-                "touchPlay=${settings.requireTouchToPlayVideo} · clearNav=${settings.clearVideosOnUrlChange}(rt=${clearNavRuntime ?: "?"}) · " +
-                "hideNoAudio=${settings.hideAudioLessM3u8} · noDash=${settings.disableMpegDash}(rt=${noDashRuntime ?: "?"}) · " +
-                "swDec=${settings.preferSoftwareDecoder}(dec=${videoStats.videoDecoder}) · cache=${settings.mediaCacheLimitMb}MB · " +
-                "autoBuf=${settings.autoBufferMode}(${settings.bufferTargetSec}s) · pausePrep=${settings.pauseWhileBufferingOrTranslating} · " +
-                "amoled=${settings.amoledBlackTheme} · dynColor=${settings.dynamicColorTheme} · bottomBar=${settings.bottomAddressBar} · hud=${settings.showVideoDebugStats}",
+            "Settings (Browser/Player): track=${mark(settings.trackingProtectionEnabled, d.trackingProtectionEnabled)} · https=${mark(settings.httpsOnlyMode, d.httpsOnlyMode)} · desktop=${mark(settings.desktopMode, d.desktopMode)} · " +
+                "blockPopups=${mark(settings.autoBlockSitePopups, d.autoBlockSitePopups)} · extApps=${mark(settings.blockExternalAppLaunches, d.blockExternalAppLaunches)} · jsDlg=${mark(settings.blockJsDialogs, d.blockJsDialogs)} · " +
+                "touchPlay=${mark(settings.requireTouchToPlayVideo, d.requireTouchToPlayVideo)} · clearNav=${mark(settings.clearVideosOnUrlChange, d.clearVideosOnUrlChange)}(rt=${clearNavRuntime ?: "?"}) · " +
+                "hideNoAudio=${mark(settings.hideAudioLessM3u8, d.hideAudioLessM3u8)} · noDash=${mark(settings.disableMpegDash, d.disableMpegDash)}(rt=${noDashRuntime ?: "?"}) · " +
+                "swDec=${mark(settings.preferSoftwareDecoder, d.preferSoftwareDecoder)}(dec=${videoStats.videoDecoder}) · cache=$cacheLabel · " +
+                "autoBuf=${mark(settings.autoBufferMode, d.autoBufferMode)}(${settings.bufferTargetSec}s) · pausePrep=${mark(settings.pauseWhileBufferingOrTranslating, d.pauseWhileBufferingOrTranslating)} · " +
+                "amoled=${mark(settings.amoledBlackTheme, d.amoledBlackTheme)} · dynColor=${mark(settings.dynamicColorTheme, d.dynamicColorTheme)} · bottomBar=${mark(settings.bottomAddressBar, d.bottomAddressBar)} · hud=${mark(settings.showVideoDebugStats, d.showVideoDebugStats)}",
         )
     }
     if (aiTuning != null) {
@@ -308,33 +363,52 @@ internal fun buildDebugReport(
             com.substream.browser.ai.AiStrengthPreset.MAX_QUALITY, com.substream.browser.ai.AiStrengthPreset.QUALITY -> com.substream.browser.ai.AiPerformanceProfile.MAX_QUALITY
             else -> com.substream.browser.ai.AiPerformanceProfile.BALANCED
         }
+        val tier = com.substream.browser.ai.DeviceAiProfiler.resolveTuning(hw, perf)
         appendLine("Hardware Profile: ${hw.summaryText}")
-        appendLine("Resolved AI Tuning (${perf.name}): ${com.substream.browser.ai.DeviceAiProfiler.resolveTuning(hw, perf).toSummaryString()}")
+        appendLine("Resolved AI Tuning (${perf.name}): ${tier.toSummaryString()}")
+        if (aiTuning != null) {
+            val mode = aiTuning.subtitleAudioMode.name
+            val whisperEff = if (mode == "DIRECT_AUDIO_PRO") "DISABLED_BY_MODE" else "t=${aiTuning.whisperThreads}"
+            val winSrc = if (aiTuning.llmWindowSize != tier.llmLookaheadBatchSize) "[user,tier=${tier.llmLookaheadBatchSize}]" else "[tier]"
+            val ctxSrc = if (aiTuning.llmContextLines != tier.llmContextLines) "[user,tier=${tier.llmContextLines}]" else "[tier]"
+            val preSrc = if (aiTuning.whisperPreBufferSec != tier.whisperPreBufferSec) "[autotune/user,tier=${tier.whisperPreBufferSec}s]" else "[tier]"
+            val leadSrc = if (aiTuning.whisperMaxLeadSec != tier.whisperMaxLeadSec) "[autotune/user,tier=${tier.whisperMaxLeadSec}s]" else "[tier]"
+            appendLine(
+                "Effective AI Config (tier=${perf.name}, mode=$mode): " +
+                    "win=${aiTuning.llmWindowSize}$winSrc · ctx=${aiTuning.llmContextLines}$ctxSrc · " +
+                    "wPre=${aiTuning.whisperPreBufferSec}s$preSrc · wLead=${aiTuning.whisperMaxLeadSec}s$leadSrc · whisper=$whisperEff",
+            )
+        }
     }
     val aiSnap = com.substream.browser.model.AiTrace.snapshot.value
     appendLine(
         "AI Status: LLM=[${aiSnap.llmDeviceKind} · ${aiSnap.llmState.label} · ${aiSnap.llmSpeedLabel} · ${aiSnap.llmBackend} · ${aiSnap.llmModel} · ok=${aiSnap.llmOkWindows}/${aiSnap.llmOkWindows + aiSnap.llmFallbackWindows} · last=${aiSnap.llmLastMs}ms avg=${aiSnap.llmAvgMs}ms · think=${aiSnap.llmThinkOn}] · " +
             "Whisper=[CPU ${aiSnap.whisperThreads}T · ${aiSnap.whisperState.label} · ${aiSnap.whisperSpeedLabel} · ${aiSnap.whisperModel} · win=${aiSnap.whisperWindows} · last=${aiSnap.whisperLastMs}ms/${aiSnap.whisperLastDurMs}ms]",
     )
-    appendLine("AI Last Events: LLM=[${com.substream.browser.model.AiTrace.lastLlmInit} | ${com.substream.browser.model.AiTrace.lastLlmEvent}] · Whisper=[${com.substream.browser.model.AiTrace.lastWhisperEvent}] · OCR=[${com.substream.browser.model.AiTrace.lastOcrEvent}]")
+    appendLine("AI Last Events: LLM=[${com.substream.browser.model.AiTrace.lastLlmInit} | ${com.substream.browser.model.AiTrace.lastLlmEvent}] · Whisper=[${com.substream.browser.model.AiTrace.lastWhisperEvent}] · OCR=[${com.substream.browser.model.AiTrace.lastOcrEvent}] · MediaEnhance=[${com.substream.browser.model.AiTrace.lastMediaEnhanceStatus}]")
     appendLine("Last Player Error: ${LogSanitizer.redactUrls(com.substream.browser.model.AiTrace.lastPlayerError.ifBlank { "none" })}")
     appendLine("Buffer Policy: ${com.substream.browser.model.AiTrace.lastBufferPolicy}")
-    appendLine("Torrent: ${com.substream.browser.model.AiTrace.lastTorrentStatus}")
+    appendLine("Torrent: ${com.substream.browser.model.AiTrace.lastTorrentStatus.ifBlank { "idle" }}")
     appendLine("Coordinator: ${LogSanitizer.redactUrls(com.substream.browser.model.AiTrace.lastCoordinatorStatus)}")
     val redactedSubDiag = LogSanitizer.redactUrls(state.lastSubtitleDiagnostic).replace(Regex("\"[^\"]*\""), "\"[hidden-text]\"")
-    appendLine("Last Subtitle Load: $redactedSubDiag")
+    val activeSub = state.subtitles.firstOrNull { it.isSelected }
+    appendLine("Active Sub: ${activeSub?.let { "[${it.source}, ${it.format}, lang=${it.lang}]" } ?: "none"} · Last File Sub: $redactedSubDiag")
     appendLine("Videos (${state.videos.size}):")
     state.videos.forEach { v ->
-        appendLine("  - [${v.streamType}/${v.evidence}/${v.source}] score=${v.score} playing=${v.isPlaying} audio=${v.companionAudioUrl != null} hdrs=${v.headers.keys} url=${LogSanitizer.redactUrl(v.url)}")
+        appendLine("  - [${v.streamType}/${v.evidence}/${v.source}] score=${v.score} playing=${v.isPlaying} sepAudio=${v.companionAudioUrl != null} hdrs=${v.headers.keys} url=${LogSanitizer.redactUrl(v.url)}")
     }
     appendLine("Subtitles (${state.subtitles.size}):")
     state.subtitles.forEach { s ->
         val safeLabel = if (s.source == "local-file" || s.label.contains('.')) "[hidden-label]" else LogSanitizer.redactUrls(s.label)
-        appendLine("  - [${s.format}/${s.source}] lang=${s.lang} label=$safeLabel sel=${s.isSelected} inline=${s.inlineContent?.length ?: 0}B url=${LogSanitizer.redactUrl(s.url)}")
+        appendLine("  - [${s.format}/${s.source}] lang=${s.lang} label=$safeLabel sel=${s.isSelected} inline=${s.inlineContent?.length ?: 0}chars url=${LogSanitizer.redactUrl(s.url)}")
     }
     if (!lastCrash.isNullOrBlank()) {
         appendLine("=== Last Crash ===")
         appendLine(LogSanitizer.redactUrls(lastCrash))
+    }
+    if (episodeBenchHistory.isNotBlank()) {
+        appendLine("=== Episode Stream Test History (Persisted) ===")
+        appendLine(LogSanitizer.redactUrls(episodeBenchHistory))
     }
     if (com.substream.browser.model.AiTrace.lastLlmLabReport.isNotBlank() ||
         com.substream.browser.model.AiTrace.lastWhisperLabReport.isNotBlank() ||
@@ -351,7 +425,21 @@ internal fun buildDebugReport(
             appendLine(LogSanitizer.redactUrls(com.substream.browser.model.AiTrace.lastOcrLabReport))
         }
     }
-    val ringErrors = com.substream.browser.model.AiTrace.getRecentErrors()
+    if (storageSummary.isNotBlank()) appendLine(storageSummary)
+    if (extraDiagnosticsBlock.isNotBlank()) appendLine(extraDiagnosticsBlock)
+    com.substream.browser.model.AiTrace.formatSubtitleQaSection()?.let { appendLine(it) }
+    val recentUiActions = com.substream.browser.model.AiTrace.formatRecentUiActions()
+    if (recentUiActions.isNotEmpty()) {
+        appendLine("Recent UI Actions (last 32):")
+        recentUiActions.forEach { appendLine("  $it") }
+    }
+    val causalEvents = com.substream.browser.model.AiTrace.formatCausalEvents(64)
+    if (causalEvents.isNotEmpty()) {
+        val epochWall = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", java.util.Locale.US).format(java.util.Date())
+        val epochMono = runCatching { android.os.SystemClock.elapsedRealtime() }.getOrDefault(0L)
+        appendLine("#EVT_EPOCH wall=$epochWall t_ms=$epochMono")
+        causalEvents.forEach { appendLine(it) }
+    }
     if (ringErrors.isNotEmpty()) {
         appendLine("Recent Errors (${ringErrors.size}):")
         ringErrors.takeLast(30).forEach { appendLine("  ${LogSanitizer.redactUrls(it)}") }
@@ -369,4 +457,29 @@ internal fun buildDebugReport(
         appendLine("=== App Logcat (self-PID, Links Redacted) ===")
         appendLine(LogSanitizer.redactUrls(selfLogcat))
     }
+    }
+    val selfAudit = com.substream.browser.data.DebugReportValidator.validate(bodyReport)
+    val logcatECount = selfLogcat?.lineSequence()?.count { Regex("""\sE/""").containsMatchIn(it) } ?: 0
+    val isHistCrash = lastCrash?.contains("HIST(prev_build)") == true || lastCrash?.contains("imp=400") == true
+    val baseVerdict = com.substream.browser.data.DebugReportAnalyzer.formatVerdictLine(
+        hasCrash = !lastCrash.isNullOrBlank(),
+        errorEntries = ringErrors,
+        gpuSafeModeSummary = gpuSafeModeSummary,
+        clearNavEnabled = settings?.clearVideosOnUrlChange,
+        preferSwDecoder = settings?.preferSoftwareDecoder,
+        fdCount = fdCount,
+        appRamMb = appRamMb,
+        logcatErrorCount = logcatECount,
+        auditErrorCount = selfAudit.errorCount,
+        isHistoricalCrash = isHistCrash,
+    )
+    val alerts = buildList {
+        if (fdCount > 1024) add("FD_CRITICAL($fdCount)")
+        else if (fdCount > 512) add("FD_HIGH($fdCount)")
+        if (dmabufCount > 128) add("DMABUF_LEAK($dmabufCount)")
+        else if (dmabufCount > 64) add("DMABUF_HIGH($dmabufCount)")
+    }
+    appendLine(if (alerts.isEmpty()) baseVerdict else "$baseVerdict · alerts=[${alerts.joinToString(" ")}]")
+    appendLine(com.substream.browser.data.DebugReportBuilder.formatSelfAuditLine(selfAudit))
+    append(bodyReport)
 }

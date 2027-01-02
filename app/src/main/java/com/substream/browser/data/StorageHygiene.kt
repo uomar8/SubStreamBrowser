@@ -4,6 +4,7 @@ import android.content.Context
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -15,8 +16,6 @@ import java.io.File
  */
 object StorageHygiene {
 
-    private const val MAX_TRANSLATION_CACHE_BYTES = 25L * 1024L * 1024L
-    private const val MAX_TORRENT_STREAMS_BYTES = 2L * 1024L * 1024L * 1024L
     private const val SEVEN_DAYS_MS = 7L * 24L * 60L * 60L * 1000L
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -24,13 +23,53 @@ object StorageHygiene {
         val appCtx = context.applicationContext
         scope.launch {
             val now = System.currentTimeMillis()
-            trimDirLru(File(appCtx.filesDir, "translation_cache"), MAX_TRANSLATION_CACHE_BYTES)
+            val freeBytes = runCatching {
+                android.os.StatFs(appCtx.filesDir.absolutePath).availableBytes
+            }.getOrDefault(0L)
+            val translationCap = com.substream.browser.player.AdaptiveBudgets.translationCacheCapBytes(freeBytes)
+            val torrentCap = com.substream.browser.player.AdaptiveBudgets.torrentCacheCapBytes(freeBytes)
+            trimDirLru(File(appCtx.filesDir, "translation_cache"), translationCap)
             val torrentDir = File(appCtx.filesDir, "torrent_streams")
             pruneOlderThan(torrentDir, now - SEVEN_DAYS_MS)
-            trimSubdirsLru(torrentDir, MAX_TORRENT_STREAMS_BYTES)
+            trimSubdirsLru(torrentDir, torrentCap)
             pruneMatchingOlderThan(File(appCtx.filesDir, "ai_models"), ".part", now - SEVEN_DAYS_MS)
+            val cacheOff = runCatching {
+                appCtx.settingsDataStore.data.firstOrNull()
+                    ?.get(SettingsKeys.MEDIA_CACHE_LIMIT_MB) == 0
+            }.getOrDefault(false)
+            if (cacheOff) MediaCacheManager.clearOrphanedMediaCacheDir(appCtx)
         }
     }
+
+    /** Clears all runtime caches (video, torrent, translation, whisper, temp wav/m3u8). Never touches settings, AI models, or offline downloads. */
+    fun clearRuntimeCaches(context: Context): Long {
+        val appCtx = context.applicationContext
+        val beforeBytes = dirSize(File(appCtx.cacheDir, "media_cache")) +
+            dirSize(File(appCtx.filesDir, "torrent_streams")) +
+            dirSize(File(appCtx.filesDir, "translation_cache")) +
+            dirSize(File(appCtx.filesDir, "whisper_cache"))
+        runCatching { MediaCacheManager.clearAll(appCtx) }
+        runCatching { File(appCtx.filesDir, "translation_cache").deleteRecursively() }
+        runCatching { File(appCtx.filesDir, "whisper_cache").deleteRecursively() }
+        runCatching {
+            appCtx.cacheDir.listFiles()?.forEach { f ->
+                if (f.isFile && (f.name.endsWith(".wav") || f.name.endsWith(".m3u8"))) {
+                    runCatching { f.delete() }
+                }
+            }
+        }
+        return beforeBytes / (1024L * 1024L)
+    }
+
+    fun clearRuntimeCachesAsync(context: Context) {
+        val appCtx = context.applicationContext
+        scope.launch { clearRuntimeCaches(appCtx) }
+    }
+
+    private fun dirSize(dir: File): Long =
+        if (!dir.exists()) 0L
+        else if (dir.isFile) dir.length()
+        else dir.listFiles()?.sumOf { dirSize(it) } ?: 0L
 
     private fun trimSubdirsLru(dir: File, maxBytes: Long) {
         if (!dir.isDirectory) return

@@ -101,9 +101,9 @@ fun AppSettingsBinder(
         if (!loaded) return@LaunchedEffect
         val ocrOn = settings.aiFeaturesEnabled && settings.bitmapSubtitleOcrEnabled
         playerEngine.ocrEnabled = ocrOn
-        playerEngine.onBitmapSubtitleCue = { playerCoordinator.onBitmapCue(it) }
+        playerEngine.onBitmapSubtitleCue = if (ocrOn) ({ playerCoordinator.onBitmapCue(it) }) else null
         playerCoordinator.aiFeaturesEnabled = settings.aiFeaturesEnabled
-        playerCoordinator.ocrEnabled = ocrOn
+        playerCoordinator.setOcrEnabled(ocrOn)
         if (!settings.aiFeaturesEnabled) onDisableAiEngines()
     }
 
@@ -115,7 +115,7 @@ fun AppSettingsBinder(
         aiTuningCfg.gpuPrewarmReady,
         aiTuningCfg.llmMaxTokens,
     ) {
-        if (settings.aiFeaturesEnabled) onPrewarmLlm()
+        if (settings.aiFeaturesEnabled && aiTuningCfg.gpuPrewarmReady) onPrewarmLlm()
     }
 
     LaunchedEffect(loaded, settings.searchEngine) {

@@ -6,6 +6,7 @@ import com.substream.browser.model.AiRunState
 enum class TranslationDotStatus {
     READY,
     BUSY,
+    IDLE,
     UNAVAILABLE,
 }
 
@@ -29,7 +30,8 @@ object TranslationDotResolver {
         TranslationEngineMode.LOCAL_LLM_LITERT -> when (liveLlmState) {
             AiRunState.ON_HOLD, AiRunState.ACTIVE -> TranslationDotStatus.READY
             AiRunState.LOADING -> TranslationDotStatus.BUSY
-            else -> TranslationDotStatus.UNAVAILABLE
+            AiRunState.IDLE -> TranslationDotStatus.IDLE
+            AiRunState.ERROR -> TranslationDotStatus.UNAVAILABLE
         }
         TranslationEngineMode.AUTO_FALLBACK -> when {
             liveLlmState == AiRunState.ON_HOLD || liveLlmState == AiRunState.ACTIVE -> TranslationDotStatus.READY

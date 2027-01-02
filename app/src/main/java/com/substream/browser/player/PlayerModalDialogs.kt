@@ -187,9 +187,20 @@ internal fun PlayerModalDialogs(
     if (showCastDialog) {
         AlertDialog(
             onDismissRequest = onDismissCast,
-            title = { Text("Cast to TV (Wi-Fi / DLNA)") },
+            title = { Text("Cast to TV (Google Cast / DLNA)") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (com.substream.browser.player.CastPlaybackBridge.isCastAvailable) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Google Cast / Android TV", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            val routeState = androidx.media3.cast.rememberMediaRouteButtonState()
+                            androidx.media3.cast.MediaRouteButton(state = routeState)
+                        }
+                    }
                     if (!activeCastStatus.isNullOrBlank()) {
                         Text(
                             text = activeCastStatus,
@@ -208,7 +219,7 @@ internal fun PlayerModalDialogs(
                         }
                     } else if (castDevices.isEmpty()) {
                         Text(
-                            text = "No DLNA Smart TVs found on Wi-Fi.\nEnsure your TV is on the same Wi-Fi, or tap Wireless Display below for Chromecast / Miracast.",
+                            text = "No DLNA Smart TVs found.\nCheck: same Wi-Fi (not Guest), router AP/client isolation OFF, and 2.4/5 GHz on one subnet — or use Google Cast above.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -219,7 +230,7 @@ internal fun PlayerModalDialogs(
                                     val v = selectedVideo ?: return@OutlinedButton
                                     scope.launch {
                                         onActiveCastStatusChange("Connecting to ${dev.name}...")
-                                        val res = tvCastManager.castVideo(dev, v)
+                                        val res = tvCastManager.castVideo(dev, v, cues)
                                         res.onSuccess { msg ->
                                             exoPlayer.pause()
                                             onActiveCastStatusChange(msg)
@@ -559,7 +570,10 @@ internal fun PlayerModalDialogs(
                     Button(
                         onClick = {
                             onDismissLookup()
-                            exoPlayer.play()
+                            if (!exoPlayer.playWhenReady) {
+                                com.substream.browser.model.AiTrace.recordEvent("UI", "CLICK", kv = "src=lookup_resume out=OK")
+                                exoPlayer.play()
+                            }
                         },
                     ) {
                         Text("Resume")

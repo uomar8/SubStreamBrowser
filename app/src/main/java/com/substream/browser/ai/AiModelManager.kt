@@ -156,6 +156,7 @@ class AiModelManager(
 
     private val _selectedWhisperId = MutableStateFlow(prefs.getString("selected_whisper_id", null))
     val selectedWhisperId: StateFlow<String?> = _selectedWhisperId.asStateFlow()
+    @Volatile var onLlmModelDeleted: ((String) -> Unit)? = null
 
     init {
         refreshStates()
@@ -163,6 +164,7 @@ class AiModelManager(
 
     /** AI-NOTE: Persists user's chosen downloaded model per kind (switches autoSelectModels off). */
     fun selectModel(spec: AiModelSpec) {
+        com.substream.browser.model.AiTrace.log("AI_MODEL", "select id=${spec.id} kind=${spec.kind.name}")
         tuning.update { it.copy(autoSelectModels = false) }
         when (spec.kind) {
             AiModelKind.LLM -> {
@@ -427,8 +429,6 @@ class AiModelManager(
         refreshStates()
     }
 
-    @Volatile var onLlmModelDeleted: ((String) -> Unit)? = null
-
     fun deleteModel(modelId: String) {
         activeJobs.remove(modelId)?.cancel()
         if (activeJobs.isEmpty()) {
@@ -456,7 +456,7 @@ class AiModelManager(
             tmp.renameTo(dest)
             refreshStates()
             dest
-        }
+        }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
     }
 
     private fun updateSpec(modelId: String, transform: (AiModelDownloadState) -> AiModelDownloadState) {

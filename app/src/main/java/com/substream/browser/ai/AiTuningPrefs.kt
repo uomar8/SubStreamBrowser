@@ -16,11 +16,11 @@ enum class AiStrengthPreset(
     val preBufferSec: Int,
     val maxLeadSec: Int,
 ) {
-    AUTO("Auto", "Best settings for your device's RAM, CPU & GPU", false, 192, 6, 2, 10, 15, 90),
-    FAST("Fast", "Quickest startup, no thinking", false, 128, 6, 0, 10, 10, 60),
-    BALANCED("Balanced", "Good speed + 2-line context", false, 192, 6, 2, 10, 15, 90),
-    QUALITY("Quality (Think)", "Deep thinking + richer context", true, 256, 4, 3, 15, 25, 120),
-    MAX_QUALITY("Max Cinema", "Strongest AI, longer pre-buffer", true, 512, 3, 4, 20, 35, 180),
+    AUTO("Auto", "Best settings for your device's RAM, CPU & GPU", false, 192, 6, 2, 12, 30, 360),
+    FAST("Fast", "Quickest startup, no thinking", false, 128, 6, 0, 10, 15, 180),
+    BALANCED("Balanced", "Good speed + 2-line context", false, 192, 6, 2, 12, 30, 300),
+    QUALITY("Quality (Think)", "Deep thinking + richer context", true, 256, 4, 3, 15, 40, 420),
+    MAX_QUALITY("Max Cinema", "Strongest AI, longer pre-buffer", true, 512, 3, 4, 20, 60, 600),
 }
 
 enum class LlmBackendPref(val label: String) {
@@ -28,6 +28,11 @@ enum class LlmBackendPref(val label: String) {
     NPU("NPU → GPU → CPU"),
     GPU_ONLY("GPU (OpenCL)"),
     CPU_ONLY("CPU (XNNPACK)"),
+}
+
+enum class SubtitleAudioMode(val label: String) {
+    DIRECT_AUDIO_PRO("Direct Audio Pro"),
+    TWO_STAGE_WHISPER("Two-Stage (Whisper + LLM)"),
 }
 
 data class AiTuningConfig(
@@ -44,12 +49,16 @@ data class AiTuningConfig(
     val llmWindowSize: Int = 6,
     val llmContextLines: Int = 2,
     val whisperThreads: Int = 4,
-    val whisperWindowSec: Int = 10,
-    val whisperPreBufferSec: Int = 15,
-    val whisperMaxLeadSec: Int = 90,
+    val whisperWindowSec: Int = 12,
+    val whisperPreBufferSec: Int = 30,
+    val whisperMaxLeadSec: Int = 300,
     val whisperSilenceRms: Int = 60,
     val llmSystemPrompt: String = "",
-    val gpuPrewarmReady: Boolean = true,
+    val gpuPrewarmReady: Boolean = false,
+    val zeroStallWaitOnce: Boolean = true,
+    val videoMinBufferSec: Int = 15,
+    val translateMinBufferCues: Int = 4,
+    val subtitleAudioMode: SubtitleAudioMode = SubtitleAudioMode.DIRECT_AUDIO_PRO,
 ) {
     fun withPreset(p: AiStrengthPreset): AiTuningConfig = copy(
         preset = p,
@@ -73,19 +82,26 @@ data class AiTuningConfig(
             "Formal / Doc" to "Translate into clear, accurate, formal {lang} suitable for documentaries and news.",
         )
 
-        /** Computes the optimal Auto tuning config for the detected device hardware tier (fast, real-time, low-RAM). */
-        fun forDeviceAuto(profile: DeviceAiProfile): AiTuningConfig = AiTuningConfig(
-            autoSelectModels = true,
-            llmBackend = LlmBackendPref.AUTO,
-            enableMtpSpeculative = false,
-            llmMaxTokens = 1024,
-            whisperThreads = profile.recommendedThreads,
-            gpuPrewarmReady = profile.tier == DeviceAiTier.HIGH && profile.hasOpenClGpu,
-        ).withPreset(profile.recommendedPreset).copy(
-            preset = AiStrengthPreset.AUTO,
-            // AI-NOTE: Keep Auto real-time (~2-3s/batch) with think=false; users can pick Quality (Think) / Max Cinema for deep thinking.
-            enableThinking = false,
-        )
+        /** Computes the optimal Auto tuning config directly from DeviceAiProfiler BALANCED baseline (single source of truth). */
+        fun forDeviceAuto(profile: DeviceAiProfile): AiTuningConfig {
+            val resolved = DeviceAiProfiler.resolveTuning(profile, AiPerformanceProfile.BALANCED)
+            return AiTuningConfig(
+                autoSelectModels = true,
+                llmBackend = if (resolved.llmPreferGpu) LlmBackendPref.AUTO else LlmBackendPref.CPU_ONLY,
+                enableMtpSpeculative = false,
+                llmMaxTokens = resolved.llmMaxTokens,
+                llmWindowSize = resolved.llmLookaheadBatchSize,
+                llmContextLines = resolved.llmContextLines,
+                whisperThreads = resolved.whisperThreads,
+                whisperWindowSec = resolved.whisperWindowSec,
+                whisperPreBufferSec = resolved.whisperPreBufferSec,
+                whisperMaxLeadSec = resolved.whisperMaxLeadSec,
+                // AI-NOTE: Lazy-load LLM on first translation instead of eager startup prewarm (saves ~2,811 gralloc FDs & ~345MB native RAM on MTK OpenCL).
+                gpuPrewarmReady = false,
+                preset = AiStrengthPreset.AUTO,
+                enableThinking = false,
+            )
+        }
     }
 }
 
@@ -149,9 +165,44 @@ class AiTuningPrefs(
         )
     }
 
-    fun resetToAuto(profile: DeviceAiProfile = deviceProfile) = update {
-        backendHealth.clearCpuSafeMode()
-        AiTuningConfig.forDeviceAuto(profile)
+    /** Saves real measured buffering parameters from Episode Stream Test so they survive restarts even in AUTO mode. */
+    fun saveCalibratedBuffering(videoMinBufSec: Int?, preBufSec: Int, maxLeadSec: Int) {
+        val editor = prefs.edit()
+            .putBoolean("calibrated_buffering_v1", true)
+            .putInt("whisper_prebuf_sec", preBufSec)
+            .putInt("whisper_lead_sec", maxLeadSec)
+        if (videoMinBufSec != null) editor.putInt("video_min_buf_sec", videoMinBufSec)
+        editor.apply()
+        update { cur ->
+            cur.copy(
+                videoMinBufferSec = videoMinBufSec ?: cur.videoMinBufferSec,
+                whisperPreBufferSec = preBufSec,
+                whisperMaxLeadSec = maxLeadSec,
+            )
+        }
+    }
+
+    fun resetToAuto(profile: DeviceAiProfile = deviceProfile) {
+        prefs.edit().remove("calibrated_buffering_v1").apply()
+        update {
+            backendHealth.clearCpuSafeMode()
+            AiTuningConfig.forDeviceAuto(profile)
+        }
+    }
+
+    fun resetBufferingDefaults(profile: DeviceAiProfile = deviceProfile) {
+        prefs.edit().remove("calibrated_buffering_v1").apply()
+        val autoBase = AiTuningConfig.forDeviceAuto(profile)
+        update { cur ->
+            cur.copy(
+                zeroStallWaitOnce = true,
+                videoMinBufferSec = 15,
+                whisperPreBufferSec = autoBase.whisperPreBufferSec,
+                whisperMaxLeadSec = autoBase.whisperMaxLeadSec,
+                translateMinBufferCues = 4,
+                subtitleAudioMode = SubtitleAudioMode.DIRECT_AUDIO_PRO,
+            )
+        }
     }
 
     private fun read(): AiTuningConfig {
@@ -159,9 +210,20 @@ class AiTuningPrefs(
         if (!prefs.contains("preset")) return autoBase.sanitized()
         val preset = runCatching { AiStrengthPreset.valueOf(prefs.getString("preset", AiStrengthPreset.AUTO.name) ?: AiStrengthPreset.AUTO.name) }
             .getOrDefault(AiStrengthPreset.AUTO)
+        val hasCalibration = prefs.getBoolean("calibrated_buffering_v1", false)
         val effective = if (preset == AiStrengthPreset.AUTO) deviceProfile.recommendedPreset else preset
         val backend = runCatching { LlmBackendPref.valueOf(prefs.getString("backend", LlmBackendPref.AUTO.name) ?: LlmBackendPref.AUTO.name) }
             .getOrDefault(LlmBackendPref.AUTO)
+        val audioMode = runCatching {
+            SubtitleAudioMode.valueOf(prefs.getString("sub_audio_mode", SubtitleAudioMode.DIRECT_AUDIO_PRO.name) ?: SubtitleAudioMode.DIRECT_AUDIO_PRO.name)
+        }.getOrDefault(SubtitleAudioMode.DIRECT_AUDIO_PRO)
+        val needsLazyPrewarmMigration = preset == AiStrengthPreset.AUTO && !prefs.getBoolean("migrated_lazy_prewarm_v1", false)
+        val prewarm = if (needsLazyPrewarmMigration) {
+            prefs.edit().putBoolean("gpu_prewarm", false).putBoolean("migrated_lazy_prewarm_v1", true).apply()
+            false
+        } else {
+            prefs.getBoolean("gpu_prewarm", autoBase.gpuPrewarmReady)
+        }
         return AiTuningConfig(
             preset = preset,
             autoSelectModels = prefs.getBoolean("auto_models", autoBase.autoSelectModels),
@@ -172,16 +234,20 @@ class AiTuningPrefs(
             llmTemperature = prefs.getFloat("temp", autoBase.llmTemperature),
             llmTopK = prefs.getInt("topk", autoBase.llmTopK),
             llmTopP = prefs.getFloat("topp", autoBase.llmTopP),
-            llmMaxTokens = prefs.getInt("max_tokens", autoBase.llmMaxTokens),
+            llmMaxTokens = if (preset == AiStrengthPreset.AUTO) autoBase.llmMaxTokens else prefs.getInt("max_tokens", autoBase.llmMaxTokens),
             llmWindowSize = prefs.getInt("llm_window", effective.llmWindowSize),
             llmContextLines = prefs.getInt("llm_ctx", effective.llmContextLines),
-            whisperThreads = prefs.getInt("whisper_threads", autoBase.whisperThreads),
-            whisperWindowSec = prefs.getInt("whisper_win_sec", effective.whisperWindowSec),
-            whisperPreBufferSec = prefs.getInt("whisper_prebuf_sec", effective.preBufferSec),
-            whisperMaxLeadSec = prefs.getInt("whisper_lead_sec", effective.maxLeadSec),
+            whisperThreads = if (preset == AiStrengthPreset.AUTO) autoBase.whisperThreads else prefs.getInt("whisper_threads", autoBase.whisperThreads),
+            whisperWindowSec = if (preset == AiStrengthPreset.AUTO) autoBase.whisperWindowSec else prefs.getInt("whisper_win_sec", effective.whisperWindowSec),
+            whisperPreBufferSec = if (preset == AiStrengthPreset.AUTO && !hasCalibration) autoBase.whisperPreBufferSec else prefs.getInt("whisper_prebuf_sec", effective.preBufferSec),
+            whisperMaxLeadSec = if (preset == AiStrengthPreset.AUTO && !hasCalibration) autoBase.whisperMaxLeadSec else prefs.getInt("whisper_lead_sec", effective.maxLeadSec),
             whisperSilenceRms = prefs.getInt("whisper_rms", autoBase.whisperSilenceRms),
             llmSystemPrompt = prefs.getString("llm_system_prompt", "") ?: "",
-            gpuPrewarmReady = prefs.getBoolean("gpu_prewarm", autoBase.gpuPrewarmReady),
+            gpuPrewarmReady = prewarm,
+            zeroStallWaitOnce = prefs.getBoolean("zero_stall_wait_once", true),
+            videoMinBufferSec = prefs.getInt("video_min_buf_sec", 15),
+            translateMinBufferCues = prefs.getInt("translate_min_buf_cues", 4),
+            subtitleAudioMode = audioMode,
         ).sanitized()
     }
 
@@ -206,6 +272,10 @@ class AiTuningPrefs(
             .putInt("whisper_rms", c.whisperSilenceRms)
             .putString("llm_system_prompt", c.llmSystemPrompt)
             .putBoolean("gpu_prewarm", c.gpuPrewarmReady)
+            .putBoolean("zero_stall_wait_once", c.zeroStallWaitOnce)
+            .putInt("video_min_buf_sec", c.videoMinBufferSec)
+            .putInt("translate_min_buf_cues", c.translateMinBufferCues)
+            .putString("sub_audio_mode", c.subtitleAudioMode.name)
             .apply()
     }
 
@@ -219,9 +289,11 @@ class AiTuningPrefs(
         llmContextLines = llmContextLines.coerceIn(0, 5),
         whisperThreads = whisperThreads.coerceIn(2, 8),
         whisperWindowSec = whisperWindowSec.coerceIn(5, 25),
-        whisperPreBufferSec = whisperPreBufferSec.coerceIn(5, 60),
-        whisperMaxLeadSec = whisperMaxLeadSec.coerceIn(30, 240),
+        whisperPreBufferSec = whisperPreBufferSec.coerceIn(5, 120),
+        whisperMaxLeadSec = whisperMaxLeadSec.coerceIn(30, 600),
         whisperSilenceRms = whisperSilenceRms.coerceIn(20, 200),
         llmSystemPrompt = llmSystemPrompt.take(500),
+        videoMinBufferSec = videoMinBufferSec.coerceIn(5, 120),
+        translateMinBufferCues = translateMinBufferCues.coerceIn(1, 20),
     )
 }

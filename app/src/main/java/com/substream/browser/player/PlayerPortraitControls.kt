@@ -49,6 +49,8 @@ internal fun PlayerPortraitControls(
     sleepTimerRemainingSec: Int,
     onSeekFeedback: (String) -> Unit,
     onEnterFullscreen: () -> Unit,
+    onTogglePlayPause: (() -> Unit)? = null,
+    uiSnapshotProvider: (() -> com.substream.browser.model.AiTrace.UiControlSnapshot)? = null,
 ) {
     var portraitScrubPosMs by remember { mutableStateOf<Long?>(null) }
     Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
@@ -93,14 +95,9 @@ internal fun PlayerPortraitControls(
                 }
                 FilledTonalIconButton(
                     onClick = {
-                        if (isPlaying) {
-                            exoPlayer.pause()
-                        } else {
-                            if (exoPlayer.playbackState == Player.STATE_IDLE) {
-                                exoPlayer.prepare()
-                            }
-                            exoPlayer.play()
-                        }
+                        val run = { onTogglePlayPause?.invoke() ?: playerEngine.togglePlayPause() }
+                        val snap = uiSnapshotProvider
+                        if (snap != null) com.substream.browser.model.AiTrace.traceUiClick("portrait_play", snap, run) else run()
                     },
                     colors = IconButtonDefaults.filledTonalIconButtonColors(
                         containerColor = MaterialTheme.colorScheme.primaryContainer,

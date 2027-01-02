@@ -80,7 +80,9 @@ internal fun DebugOcrLabTab(container: AppContainer) {
                 val res = ocr.runDiagnosticTest(bmp, label, expected)
                 result = res
                 AiTrace.lastOcrLabReport = formatOcrLabReport(res)
+                AiTrace.recordEvent("OCR", "OCR_LAB", durMs = res.elapsedMs, kv = "${res.originalWidth}x${res.originalHeight}->${res.processedWidth}x${res.processedHeight}")
             }
+            ocr.close()
             AiTrace.debugEnabled = prev
             busy = false
         }

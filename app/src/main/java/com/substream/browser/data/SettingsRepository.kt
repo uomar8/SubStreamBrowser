@@ -14,7 +14,7 @@ import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.emptyPreferences
 import org.json.JSONArray
 
-private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(
+internal val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "substream_settings",
     corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
 )
@@ -62,7 +62,7 @@ data class AppSettings(
     val defaultTargetLangCode: String = "ar",
     val defaultDisplayMode: SubtitleDisplayMode = SubtitleDisplayMode.DUAL,
     val translationEngineMode: TranslationEngineMode = TranslationEngineMode.AUTO_FALLBACK,
-    val autoTranslate: Boolean = false,
+    val autoTranslate: Boolean = true,
     val aiFeaturesEnabled: Boolean = true,
     val bitmapSubtitleOcrEnabled: Boolean = true,
     // Rich subtitle appearance settings
@@ -171,7 +171,7 @@ class SettingsRepository(private val context: Context) {
             defaultTargetLangCode = prefs[SettingsKeys.TARGET_LANG] ?: "ar",
             defaultDisplayMode = mode,
             translationEngineMode = engineMode,
-            autoTranslate = prefs[SettingsKeys.AUTO_TRANSLATE] ?: false,
+            autoTranslate = prefs[SettingsKeys.AUTO_TRANSLATE] ?: true,
             subtitleFontSizeSp = prefs[SettingsKeys.FONT_SIZE_SP] ?: 18f,
             originalFontSizeSp = prefs[SettingsKeys.ORIG_FONT_SIZE_SP] ?: 14f,
             translatedColorArgb = prefs[SettingsKeys.TRANS_COLOR] ?: 0xFFFDE047L,
@@ -220,12 +220,12 @@ class SettingsRepository(private val context: Context) {
         )
     }
 
-    suspend fun setMediaCacheLimitMb(limitMb: Int) { context.settingsDataStore.edit { it[SettingsKeys.MEDIA_CACHE_LIMIT_MB] = limitMb } }
-    suspend fun setAutoBufferMode(enabled: Boolean) { context.settingsDataStore.edit { it[SettingsKeys.AUTO_BUFFER_MODE] = enabled } }
-    suspend fun setBufferTargetSec(sec: Int) { context.settingsDataStore.edit { it[SettingsKeys.BUFFER_TARGET_SEC] = sec.coerceIn(30, 600) } }
-    suspend fun setPauseWhileBufferingOrTranslating(enabled: Boolean) { context.settingsDataStore.edit { it[SettingsKeys.PAUSE_WHILE_BUFFERING] = enabled } }
-    suspend fun setAiFeaturesEnabled(enabled: Boolean) { context.settingsDataStore.edit { it[SettingsKeys.AI_FEATURES_ENABLED] = enabled } }
-    suspend fun setBitmapSubtitleOcrEnabled(enabled: Boolean) { context.settingsDataStore.edit { it[SettingsKeys.BITMAP_SUBTITLE_OCR_ENABLED] = enabled } }
+    suspend fun setMediaCacheLimitMb(limitMb: Int) { context.settingsDataStore.edit { it[SettingsKeys.MEDIA_CACHE_LIMIT_MB] = limitMb }; com.substream.browser.model.AiTrace.recordEvent("SET", "CHANGE", kv = "key=mediaCacheLimitMb val=$limitMb") }
+    suspend fun setAutoBufferMode(enabled: Boolean) { context.settingsDataStore.edit { it[SettingsKeys.AUTO_BUFFER_MODE] = enabled }; com.substream.browser.model.AiTrace.recordEvent("SET", "CHANGE", kv = "key=autoBufferMode val=$enabled") }
+    suspend fun setBufferTargetSec(sec: Int) { val v = sec.coerceIn(30, 600); context.settingsDataStore.edit { it[SettingsKeys.BUFFER_TARGET_SEC] = v }; com.substream.browser.model.AiTrace.recordEvent("SET", "CHANGE", kv = "key=bufferTargetSec val=$v") }
+    suspend fun setPauseWhileBufferingOrTranslating(enabled: Boolean) { context.settingsDataStore.edit { it[SettingsKeys.PAUSE_WHILE_BUFFERING] = enabled }; com.substream.browser.model.AiTrace.recordEvent("SET", "CHANGE", kv = "key=pauseWhileBuffering val=$enabled") }
+    suspend fun setAiFeaturesEnabled(enabled: Boolean) { context.settingsDataStore.edit { it[SettingsKeys.AI_FEATURES_ENABLED] = enabled }; com.substream.browser.model.AiTrace.recordEvent("SET", "CHANGE", kv = "key=aiFeaturesEnabled val=$enabled") }
+    suspend fun setBitmapSubtitleOcrEnabled(enabled: Boolean) { context.settingsDataStore.edit { it[SettingsKeys.BITMAP_SUBTITLE_OCR_ENABLED] = enabled }; com.substream.browser.model.AiTrace.recordEvent("SET", "CHANGE", kv = "key=bitmapSubtitleOcrEnabled val=$enabled") }
 
     suspend fun setLastSeenVersion(version: String) {
         context.settingsDataStore.edit { it[SettingsKeys.LAST_SEEN_VERSION] = version }
@@ -416,6 +416,53 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setClearVideosOnUrlChange(enabled: Boolean) {
         context.settingsDataStore.edit { it[SettingsKeys.CLEAR_VIDEOS_ON_URL] = enabled }
+    }
+
+    suspend fun resetTranslationSettings() {
+        val d = AppSettings()
+        context.settingsDataStore.edit {
+            it[SettingsKeys.TARGET_LANG] = d.defaultTargetLangCode
+            it[SettingsKeys.DISPLAY_MODE] = d.defaultDisplayMode.name
+            it[SettingsKeys.TRANSLATION_ENGINE] = d.translationEngineMode.name
+            it[SettingsKeys.AUTO_TRANSLATE] = d.autoTranslate
+            it[SettingsKeys.CLEAN_SUB_ADS] = d.cleanSubtitleAds
+            it[SettingsKeys.CUSTOM_DICT_URL] = d.customDictionaryUrl
+            it[SettingsKeys.CUSTOM_GLOSSARY] = d.customGlossary
+        }
+    }
+
+    suspend fun resetBrowserSettings() {
+        val d = AppSettings()
+        context.settingsDataStore.edit {
+            it[SettingsKeys.HOME_URL] = d.homeUrl
+            it[SettingsKeys.SEARCH_ENGINE] = d.searchEngine.name
+            it[SettingsKeys.TRACKING_PROTECTION] = d.trackingProtectionEnabled
+            it[SettingsKeys.DESKTOP_MODE] = d.desktopMode
+            it[SettingsKeys.AUTO_BLOCK_POPUPS] = d.autoBlockSitePopups
+            it[SettingsKeys.HTTPS_ONLY] = d.httpsOnlyMode
+            it[SettingsKeys.BLOCK_EXTERNAL_APPS] = d.blockExternalAppLaunches
+            it[SettingsKeys.BLOCK_JS_DIALOGS] = d.blockJsDialogs
+            it[SettingsKeys.CLEAR_VIDEOS_ON_URL] = d.clearVideosOnUrlChange
+            it[SettingsKeys.HIDE_AUDIOLESS_M3U8] = d.hideAudioLessM3u8
+            it[SettingsKeys.DISABLE_MPEG_DASH] = d.disableMpegDash
+            it[SettingsKeys.REQUIRE_TOUCH_TO_PLAY] = d.requireTouchToPlayVideo
+        }
+    }
+
+    suspend fun resetAppearancePlayerSettings() {
+        val d = AppSettings()
+        context.settingsDataStore.edit {
+            it[SettingsKeys.AMOLED_BLACK] = d.amoledBlackTheme
+            it[SettingsKeys.DYNAMIC_COLOR] = d.dynamicColorTheme
+            it[SettingsKeys.BOTTOM_ADDRESS_BAR] = d.bottomAddressBar
+            it[SettingsKeys.SHOW_VIDEO_STATS] = d.showVideoDebugStats
+            it[SettingsKeys.PREFER_SW_DECODER] = d.preferSoftwareDecoder
+            it[SettingsKeys.DETAILED_VIDEO_SELECTOR] = d.detailedVideoSelector
+            it[SettingsKeys.AUTO_BUFFER_MODE] = d.autoBufferMode
+            it[SettingsKeys.BUFFER_TARGET_SEC] = d.bufferTargetSec
+            it[SettingsKeys.PAUSE_WHILE_BUFFERING] = d.pauseWhileBufferingOrTranslating
+            it[SettingsKeys.MEDIA_CACHE_LIMIT_MB] = d.mediaCacheLimitMb
+        }
     }
 
     suspend fun setHideAudioLessM3u8(enabled: Boolean) {

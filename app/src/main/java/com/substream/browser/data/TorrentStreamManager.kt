@@ -55,8 +55,9 @@ class TorrentStreamManager(
     private val _active = MutableStateFlow<TorrentSessionState?>(null)
     val active: StateFlow<TorrentSessionState?> = _active.asStateFlow()
 
-    fun stopActiveSession(preserveDirId: String? = null) {
-        val nextGen = sessionGen.next()
+    fun stopActiveSession(preserveDirId: String? = null, reason: String = "stop") {
+        val prevGen = sessionGen.current()
+        sessionGen.next()
         activeJob?.cancel()
         activeJob = null
         activeSourceUri = null
@@ -77,7 +78,7 @@ class TorrentStreamManager(
         _active.value = null
         com.substream.browser.model.AiTrace.lastTorrentStatus = ""
         if (!prevId.isNullOrBlank() || hadHandle) {
-            com.substream.browser.model.AiTrace.log("TORRENT_STOP", "gen=$nextGen")
+            com.substream.browser.model.AiTrace.log("TORRENT_STOP", "gen=$prevGen reason=$reason")
         }
         if (!prevId.isNullOrBlank() && prevId != preserveDirId) {
             scope.launch {
@@ -160,7 +161,7 @@ class TorrentStreamManager(
         val myGen = sessionGen.current()
         ensureStarted()
         val metaCache = InputSecurityGuard.safeChildFile(saveDir, "$id.torrent", "magnet.torrent")
-        com.substream.browser.model.AiTrace.log("TORRENT_OPEN", "type=magnet gen=$myGen cached=${metaCache.exists()}")
+        com.substream.browser.model.AiTrace.nextSessionId(); com.substream.browser.model.AiTrace.log("TORRENT_OPEN", "type=magnet gen=$myGen cached=${metaCache.exists()}")
         val statusMsg = if (metaCache.exists()) "Resuming cached torrent…" else "Connecting to trackers & DHT peers…"
         com.substream.browser.model.AiTrace.lastTorrentStatus = "magnet gen=$myGen: $statusMsg"
         _active.value = TorrentSessionState(
@@ -212,7 +213,7 @@ class TorrentStreamManager(
         val myGen = sessionGen.current()
         ensureStarted()
         val metaCache = File(saveDir, "$id.torrent")
-        com.substream.browser.model.AiTrace.log("TORRENT_OPEN", "type=url gen=$myGen cached=${metaCache.exists()}")
+        com.substream.browser.model.AiTrace.nextSessionId(); com.substream.browser.model.AiTrace.log("TORRENT_OPEN", "type=url gen=$myGen cached=${metaCache.exists()}")
         _active.value = TorrentSessionState(
             id = id,
             title = "Torrent Download",
@@ -265,7 +266,7 @@ class TorrentStreamManager(
         activeOnReady = onFileReady; activeSourceUri = pendingSourceUri
         val myGen = sessionGen.current()
         ensureStarted()
-        com.substream.browser.model.AiTrace.log("TORRENT_OPEN", "type=file gen=$myGen bytes=${bytes.size}")
+        com.substream.browser.model.AiTrace.nextSessionId(); com.substream.browser.model.AiTrace.log("TORRENT_OPEN", "type=file gen=$myGen bytes=${bytes.size}")
         _active.value = TorrentSessionState(id = id, title = fallbackTitle, statusText = "Loading .torrent metadata…")
 
         activeJob = scope.launch {
@@ -439,19 +440,16 @@ class TorrentStreamManager(
                         }
                         if (videoBuffered && notifiedPaths.add(file.absolutePath)) {
                             com.substream.browser.model.AiTrace.log("TORRENT_READY", "primary=$isPrimary count=$videoCount bytes=${doneBytes / (1024L * 1024L)}MB head=$headReady tail=$tailReady")
-                            val mime = when (ext) {
-                                "mkv" -> "video/x-matroska"
-                                "webm" -> "video/webm"
-                                else -> "video/mp4"
-                            }
-                            val proxyUrl = runCatching {
-                                httpServer.register(
-                                    "${id}_$i",
-                                    TorrentHttpServer.Entry(file, i, sz, handle, ti, mime),
-                                )
-                            }.getOrNull()
-                            if (proxyUrl != null) readyVideoUrls[i] = file to proxyUrl
+                            val mime = when (ext) { "mkv" -> "video/x-matroska"; "webm" -> "video/webm"; else -> "video/mp4" }
                             if (sessionGen.current() != myGen) return
+                            val entryKey = "${id}_$i"
+                            val httpEntry = TorrentHttpServer.Entry(file, i, sz, handle, ti, mime)
+                            val proxyUrl = runCatching { httpServer.register(entryKey, httpEntry) }.getOrNull()
+                            if (sessionGen.current() != myGen) {
+                                httpServer.unregisterIfMatch(entryKey, httpEntry)
+                                return
+                            }
+                            if (proxyUrl != null) readyVideoUrls[i] = file to proxyUrl
                             onFileReady(
                                 TorrentReadyFile(
                                     file = file,

@@ -3,7 +3,7 @@ package com.substream.browser.data
 import java.io.File
 import java.util.Locale
 
-internal object TorrentStreamHelpers {
+object TorrentStreamHelpers {
     val VIDEO_EXTS = setOf("mp4", "mkv", "webm", "avi", "mov", "ts", "m4v")
     val SUBTITLE_EXTS = setOf("srt", "vtt", "ass", "ssa")
     val PUBLIC_BEST_TRACKERS = listOf(

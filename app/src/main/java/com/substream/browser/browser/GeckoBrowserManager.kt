@@ -67,43 +67,12 @@ class GeckoBrowserManager(
 ) {
     companion object {
         private const val TAG = "GeckoBrowserManager"
-        private const val EXT_URI = "resource://android/assets/extensions/media_extractor/"
-        private const val EXT_ID = "media-extractor@substream.browser"
-        private const val NATIVE_APP_ID = "substream_media"
-        private const val ADGUARD_XPI_URL =
-            "https://addons.mozilla.org/firefox/downloads/latest/adguard-adblocker/latest.xpi"
-        private const val ADGUARD_ID_HINT = "adguard"
-
-        val defaultCuratedAddons = listOf(
-            FirefoxAddonState(
-                key = "adguard",
-                name = "AdGuard AdBlocker",
-                idHint = "adguard",
-                xpiUrl = "https://addons.mozilla.org/firefox/downloads/latest/adguard-adblocker/latest.xpi",
-                description = "Blocks ads, popups & trackers cleanly",
-            ),
-            FirefoxAddonState(
-                key = "ublock",
-                name = "uBlock Origin",
-                idHint = "ublock",
-                xpiUrl = "https://addons.mozilla.org/firefox/downloads/latest/ublock-origin/latest.xpi",
-                description = "Lightweight wide-spectrum content blocker",
-            ),
-            FirefoxAddonState(
-                key = "darkreader",
-                name = "Dark Reader",
-                idHint = "darkreader",
-                xpiUrl = "https://addons.mozilla.org/firefox/downloads/latest/darkreader/latest.xpi",
-                description = "Force dark theme on bright websites",
-            ),
-            FirefoxAddonState(
-                key = "sponsorblock",
-                name = "SponsorBlock",
-                idHint = "sponsorblock",
-                xpiUrl = "https://addons.mozilla.org/firefox/downloads/latest/sponsorblock/latest.xpi",
-                description = "Skip sponsor segments on YouTube",
-            ),
-        )
+        private const val EXT_URI = GeckoExtensionDefaults.EXT_URI
+        private const val EXT_ID = GeckoExtensionDefaults.EXT_ID
+        private const val NATIVE_APP_ID = GeckoExtensionDefaults.NATIVE_APP_ID
+        private const val ADGUARD_XPI_URL = GeckoExtensionDefaults.ADGUARD_XPI_URL
+        private const val ADGUARD_ID_HINT = GeckoExtensionDefaults.ADGUARD_ID_HINT
+        val defaultCuratedAddons = GeckoExtensionDefaults.curatedAddons
 
         @Volatile
         private var sharedRuntime: GeckoRuntime? = null
@@ -128,7 +97,11 @@ class GeckoBrowserManager(
                 .contentBlocking(cbSettings)
                 .consoleOutput(com.substream.browser.BuildConfig.DEBUG)
                 .build(),
-        ).also { sharedRuntime = it }
+        ).also {
+            sharedRuntime = it
+            val c = context.applicationContext
+            Thread({ com.substream.browser.data.RuntimeHealthTracker.logMilestone("after_gecko_create", c) }, "health-gecko").apply { isDaemon = true; start() }
+        }
     }
 
     private val _tabs = MutableStateFlow<List<BrowserTab>>(emptyList())
@@ -371,16 +344,15 @@ class GeckoBrowserManager(
         session.permissionDelegate = GeckoPromptShield.createPermissionDelegate { requireTouchToPlayVideo }
 
         session.contentDelegate = object : GeckoSession.ContentDelegate {
+            private val crashes = ArrayList<Long>(4)
             override fun onTitleChange(s: GeckoSession, title: String?) {
                 val clean = title?.trim().orEmpty()
-                if (clean.isNotEmpty()) {
-                    updateTab(tabId) { it.copy(title = clean) }
-                    val tab = _tabs.value.firstOrNull { it.id == tabId }
-                    if (_activeTabId.value == tabId && tab != null) {
-                        repository.onPageUrlChanged(tab.url, clean)
-                    }
-                }
+                if (clean.isEmpty()) return
+                updateTab(tabId) { it.copy(title = clean) }
+                _tabs.value.firstOrNull { it.id == tabId }?.takeIf { _activeTabId.value == tabId }?.let { repository.onPageUrlChanged(it.url, clean) }
             }
+            override fun onCrash(s: GeckoSession) { val now = System.currentTimeMillis(); val ok = GeckoTabLifecycle.shouldAutoRecoverCrash(now, crashes); crashes += now; com.substream.browser.model.AiTrace.recordEvent("GECKO", "CONTENT_CRASH", kv = "tab=$tabId kind=crash recover=$ok"); if (ok) runCatching { s.reload() } }
+            override fun onKill(s: GeckoSession) { val now = System.currentTimeMillis(); val ok = GeckoTabLifecycle.shouldAutoRecoverCrash(now, crashes); crashes += now; com.substream.browser.model.AiTrace.recordEvent("GECKO", "CONTENT_CRASH", kv = "tab=$tabId kind=kill recover=$ok"); if (ok) runCatching { s.reload() } }
         }
 
         session.progressDelegate = object : GeckoSession.ProgressDelegate {
@@ -621,8 +593,9 @@ class GeckoBrowserManager(
     }
 
     fun rescanPageMedia() {
-        repository.triggerRescan(); repository.logDebug("GECKO: Rescan requested (port=${nativePort != null}, preserving webRequest).")
-        try { nativePort?.postMessage(JSONObject().put("type", "RESCAN_DOM")) } catch (e: Exception) { Log.w(TAG, "Could not post RESCAN_DOM", e) }
+        val port = nativePort ?: return
+        repository.triggerRescan(); repository.logDebug("GECKO: Rescan requested (port=true, preserving webRequest).")
+        try { port.postMessage(JSONObject().put("type", "RESCAN_DOM")) } catch (e: Exception) { Log.w(TAG, "Could not post RESCAN_DOM", e) }
     }
 
     fun setTrackingProtectionEnabled(enabled: Boolean) {

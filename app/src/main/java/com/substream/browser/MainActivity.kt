@@ -13,6 +13,7 @@ import android.graphics.drawable.Icon as AndroidIcon
 import android.os.Build
 import android.os.Bundle
 import android.util.Rational
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -43,6 +44,7 @@ import com.substream.browser.ui.components.MainBottomBar
 import com.substream.browser.ui.components.MainNavigationRail
 import com.substream.browser.ui.components.MiniPlayerBar
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -82,11 +84,11 @@ import java.util.concurrent.TimeUnit
 class MainActivity : ComponentActivity() {
 
     companion object {
-        private const val ACTION_PIP_CONTROL = "com.substream.browser.ACTION_PIP_CONTROL"
-        private const val EXTRA_PIP_CMD = "pip_cmd"
-        private const val CMD_REWIND = 1
-        private const val CMD_PLAY_PAUSE = 2
-        private const val CMD_FORWARD = 3
+        private const val ACTION_PIP_CONTROL = MainActivityHelpers.ACTION_PIP_CONTROL
+        private const val EXTRA_PIP_CMD = MainActivityHelpers.EXTRA_PIP_CMD
+        private const val CMD_REWIND = MainActivityHelpers.CMD_REWIND
+        private const val CMD_PLAY_PAUSE = MainActivityHelpers.CMD_PLAY_PAUSE
+        private const val CMD_FORWARD = MainActivityHelpers.CMD_FORWARD
     }
 
     private val container: com.substream.browser.AppContainer
@@ -113,53 +115,16 @@ class MainActivity : ComponentActivity() {
             if (intent?.action != ACTION_PIP_CONTROL) return
             when (intent.getIntExtra(EXTRA_PIP_CMD, 0)) {
                 CMD_REWIND -> playerEngine.seekRelative(-10_000L)
-                CMD_PLAY_PAUSE -> playerEngine.togglePlayPause()
+                CMD_PLAY_PAUSE -> com.substream.browser.model.AiTrace.traceUiClick("pip_play", { playerCoordinator.uiControlSnapshot() }) {
+                    playerCoordinator.togglePlayPause()
+                }
                 CMD_FORWARD -> playerEngine.seekRelative(10_000L)
             }
         }
     }
 
-    private fun buildPipParams(isPlaying: Boolean, autoEnter: Boolean): PictureInPictureParams {
-        fun pipPendingIntent(cmd: Int): PendingIntent {
-            val intent = Intent(ACTION_PIP_CONTROL)
-                .setPackage(packageName)
-                .putExtra(EXTRA_PIP_CMD, cmd)
-            return PendingIntent.getBroadcast(
-                this,
-                cmd,
-                intent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            )
-        }
-        val rewAction = RemoteAction(
-            AndroidIcon.createWithResource(this, android.R.drawable.ic_media_rew),
-            "-10s",
-            "Rewind 10 seconds",
-            pipPendingIntent(CMD_REWIND),
-        )
-        val playPauseAction = RemoteAction(
-            AndroidIcon.createWithResource(
-                this,
-                if (isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
-            ),
-            if (isPlaying) "Pause" else "Play",
-            if (isPlaying) "Pause playback" else "Resume playback",
-            pipPendingIntent(CMD_PLAY_PAUSE),
-        )
-        val ffAction = RemoteAction(
-            AndroidIcon.createWithResource(this, android.R.drawable.ic_media_ff),
-            "+10s",
-            "Forward 10 seconds",
-            pipPendingIntent(CMD_FORWARD),
-        )
-        val builder = PictureInPictureParams.Builder()
-            .setAspectRatio(Rational(16, 9))
-            .setActions(listOf(rewAction, playPauseAction, ffAction))
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            builder.setAutoEnterEnabled(autoEnter)
-        }
-        return builder.build()
-    }
+    private fun buildPipParams(isPlaying: Boolean, autoEnter: Boolean): PictureInPictureParams =
+        MainActivityHelpers.buildPipParams(this, isPlaying, autoEnter)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -274,7 +239,10 @@ class MainActivity : ComponentActivity() {
                     playerCoordinator = playerCoordinator,
                     aiModelManager = aiModelManager,
                     onDisableAiEngines = { container.unloadAllAiEngines() },
-                    onPrewarmLlm = { container.localLlmTranslator.triggerPrewarm() },
+                    onPrewarmLlm = {
+                        if (container.isMediaEnhancementInitialized()) container.mediaEnhancementManager.setAiFeaturesEnabled(true)
+                        container.localLlmTranslator.triggerPrewarm()
+                    },
                 )
 
                 LaunchedEffect(loadedSettings != null) {
@@ -287,21 +255,23 @@ class MainActivity : ComponentActivity() {
                 }
 
                 val isTabletWidth = LocalConfiguration.current.screenWidthDp >= 600
-                LaunchedEffect(isFullscreen, isTabletWidth) {
+                LaunchedEffect(isFullscreen) {
                     val controller = WindowCompat.getInsetsController(window, window.decorView)
                     if (isFullscreen) {
                         controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
                         controller.hide(WindowInsetsCompat.Type.systemBars())
-                        if (!isTabletWidth) {
-                            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                        } else {
-                            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-                        }
+                        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                     } else {
                         controller.show(WindowInsetsCompat.Type.systemBars())
                         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
                     }
                 }
+                val keepScreenOn = playerSnap.isPlaying && (selectedTab == 2 || isFullscreen)
+                LaunchedEffect(keepScreenOn) {
+                    if (keepScreenOn) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+                DisposableEffect(Unit) { onDispose { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) } }
 
                 // System Back button:
                 // 1) Exit fullscreen -> 2) Go back one page in Browser -> 3) Return to Browser tab
@@ -385,12 +355,22 @@ class MainActivity : ComponentActivity() {
                 val activeDlCount = downloads.count { it.isDownloading } + aiModels.count { it.isDownloading }
                 val detectedVideoCount = mediaState.videos.count { !it.url.startsWith("http://127.0.0.1") }
                 val showMiniPlayer = selectedTab != 2 && playerSnap.loadedVideoId != null
+                fun navTo(nextTab: Int) {
+                    if (nextTab != selectedTab) {
+                        val names = arrayOf("BROWSER", "PICKER", "PLAYER", "LIBRARY", "SETTINGS")
+                        val fromName = names.getOrElse(selectedTab) { "$selectedTab" }
+                        val toName = names.getOrElse(nextTab) { "$nextTab" }
+                        com.substream.browser.model.AiTrace.recordEvent("UI", "NAV", kv = "from=$fromName to=$toName")
+                        selectedTab = nextTab
+                    }
+                }
                 Row(modifier = Modifier.fillMaxSize()) {
+                    MainActivityHelpers.StartupCachePromptDialog()
                     if (isTabletWidth && !hideChrome) {
                         MainNavigationRail(
                             selectedTab = selectedTab,
-                            onSelectTab = { selectedTab = it },
-                            onOpenPlayer = { openPlayerTab() },
+                            onSelectTab = { navTo(it) },
+                            onOpenPlayer = { com.substream.browser.model.AiTrace.recordEvent("UI", "NAV", kv = "from=$selectedTab to=PLAYER"); openPlayerTab() },
                             detectedVideoCount = detectedVideoCount,
                             activeDownloadCount = activeDlCount,
                         )
@@ -404,7 +384,7 @@ class MainActivity : ComponentActivity() {
                                         GlobalProgressChip(
                                             label = globalDlLabel,
                                             progress = globalDlProgress,
-                                            onClick = { selectedTab = if (activeVideoDl != null) 1 else 4 },
+                                            onClick = { navTo(if (activeVideoDl != null) 1 else 4) },
                                         )
                                         MiniPlayerBar(
                                             visible = showMiniPlayer,
@@ -414,21 +394,21 @@ class MainActivity : ComponentActivity() {
                                             currentPosMs = playerSnap.currentPosMs,
                                             durationMs = playerSnap.durationMs,
                                             bufferedAheadMs = playerSnap.bufferedAheadMs,
-                                            onOpenPlayer = { openPlayerTab() },
-                                            onTogglePlayPause = { playerEngine.togglePlayPause() },
-                                            onStop = { playerEngine.stopPlaybackAndBuffering(); container.torrentStreamManager.stopActiveSession() },
+                                            onOpenPlayer = { com.substream.browser.model.AiTrace.traceUiClick("mini_expand", { playerCoordinator.uiControlSnapshot(showMiniPlayer) }) { openPlayerTab() } },
+                                            onTogglePlayPause = { com.substream.browser.model.AiTrace.traceUiClick("mini_play", { playerCoordinator.uiControlSnapshot(showMiniPlayer) }) { playerCoordinator.togglePlayPause() } },
+                                            onStop = { com.substream.browser.model.AiTrace.traceUiClick("mini_close", { playerCoordinator.uiControlSnapshot(selectedTab != 2 && playerEngine.snapshot.value.loadedVideoId != null) }) { playerCoordinator.closeActiveVideo(stopTorrent = { container.torrentStreamManager.stopActiveSession() }) } },
                                         )
                                     }
                                 } else {
                                     MainBottomBar(
                                         selectedTab = selectedTab,
-                                        onSelectTab = { selectedTab = it },
-                                        onOpenPlayer = { openPlayerTab() },
+                                        onSelectTab = { navTo(it) },
+                                        onOpenPlayer = { com.substream.browser.model.AiTrace.traceUiClick("mini_expand", { playerCoordinator.uiControlSnapshot(showMiniPlayer) }) { openPlayerTab() } },
                                         detectedVideoCount = detectedVideoCount,
                                         activeDownloadCount = activeDlCount,
                                         globalDlLabel = globalDlLabel,
                                         globalDlProgress = globalDlProgress,
-                                        onClickGlobalDl = { selectedTab = if (activeVideoDl != null) 1 else 4 },
+                                        onClickGlobalDl = { navTo(if (activeVideoDl != null) 1 else 4) },
                                         showMiniPlayer = showMiniPlayer,
                                         miniTitle = playerSnap.loadedVideoTitle ?: "Active Video",
                                         miniIsPlaying = playerSnap.isPlaying,
@@ -436,8 +416,8 @@ class MainActivity : ComponentActivity() {
                                         miniPosMs = playerSnap.currentPosMs,
                                         miniDurationMs = playerSnap.durationMs,
                                         miniBufferedAheadMs = playerSnap.bufferedAheadMs,
-                                        onTogglePlayPause = { playerEngine.togglePlayPause() },
-                                        onStopPlayer = { playerEngine.stopPlaybackAndBuffering(); container.torrentStreamManager.stopActiveSession() },
+                                        onTogglePlayPause = { com.substream.browser.model.AiTrace.traceUiClick("mini_play", { playerCoordinator.uiControlSnapshot(showMiniPlayer) }) { playerCoordinator.togglePlayPause() } },
+                                        onStopPlayer = { com.substream.browser.model.AiTrace.traceUiClick("mini_close", { playerCoordinator.uiControlSnapshot(selectedTab != 2 && playerEngine.snapshot.value.loadedVideoId != null) }) { playerCoordinator.closeActiveVideo(stopTorrent = { container.torrentStreamManager.stopActiveSession() }) } },
                                     )
                                 }
                             }
@@ -454,7 +434,7 @@ class MainActivity : ComponentActivity() {
                                 .consumeWindowInsets(innerPadding)
                                 .then(if (isBrowserTab) Modifier else Modifier.alpha(0f).zIndex(-1f).clearAndSetSemantics {}.focusProperties { canFocus = false }),
                             detectedVideoCount = mediaState.videos.size,
-                            detectedSubCount = mediaState.subtitles.size,
+                            detectedSubCount = mediaState.subtitles.size, isBrowserTab = isBrowserTab,
                             onOpenPlayer = { openPlayerTab() },
                         )
                     when (selectedTab) {
@@ -588,6 +568,7 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
         if (pipReceiverRegistered) { runCatching { unregisterReceiver(pipControlReceiver) }; pipReceiverRegistered = false }
         if (::browserManager.isInitialized && !isChangingConfigurations) browserManager.closeAllSessions()
+        if (isFinishing && !isChangingConfigurations) com.substream.browser.data.StorageHygiene.clearRuntimeCachesAsync(applicationContext)
         if (::browserManager.isInitialized) browserManager.apply { onPageVisited = { _, _ -> }; onActiveTabClosed = {}; onTorrentLinkClicked = {} }
         // PlayerEngine is process-scoped: never release() it here (relaunch would reuse a dead ExoPlayer).
         if (!isChangingConfigurations && isFinishing && container.isPlayerEngineInitialized()) playerEngine.stopPlaybackAndBuffering()

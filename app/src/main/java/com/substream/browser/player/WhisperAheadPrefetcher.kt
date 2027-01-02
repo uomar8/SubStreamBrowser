@@ -106,17 +106,26 @@ class WhisperAheadPrefetcher(
         }
         val okHttpFactory = OkHttpDataSource.Factory(httpClient).setDefaultRequestProperties(headers)
         val tsSafeFactory = TsSyncStrippingDataSource.Factory(upstreamFactory = okHttpFactory)
-        val dataSourceFactory = DefaultDataSource.Factory(context.applicationContext, tsSafeFactory)
+        val isDemuxedAudio = !video.companionAudioUrl.isNullOrBlank()
+        val isLoopback = video.url.startsWith("http://127.0.0.1") || video.url.startsWith("http://localhost")
+        val cacheFactory = if (!isDemuxedAudio && !isLoopback) {
+            com.substream.browser.data.MediaCacheManager.wrapReadOnlyCacheFactory(context.applicationContext, fallbackFactory = null)
+        } else null
+        val dataSourceFactory = DefaultDataSource.Factory(context.applicationContext, cacheFactory ?: tsSafeFactory)
         val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
 
         // For demuxed YouTube/CMAF streams, only fetch the lightweight audio-only URL!
-        val mediaItem = if (!video.companionAudioUrl.isNullOrBlank()) {
-            MediaItem.fromUri(video.companionAudioUrl)
+        val companionAudioUrl = video.companionAudioUrl
+        val mediaItem = if (!companionAudioUrl.isNullOrBlank()) {
+            MediaItem.fromUri(companionAudioUrl)
         } else {
             buildPrefetchMediaItem(context.applicationContext.cacheDir, video)
         }
 
         val player = ExoPlayer.Builder(context.applicationContext, factory).build()
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(androidx.media3.common.C.TRACK_TYPE_VIDEO, true)
+            .build()
         player.addListener(object : androidx.media3.common.Player.Listener {
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                 val msg = "${error.errorCodeName}: ${error.message?.take(140)}"
@@ -134,7 +143,7 @@ class WhisperAheadPrefetcher(
 
     fun seekTo(posMs: Long) {
         val p = audioPlayer ?: return
-        sink?.resetWindow()
+        sink?.resetWindow(expectSeekDiscontinuity = true)
         p.seekTo(posMs.coerceAtLeast(0L))
         p.playWhenReady = true
         AiTrace.log("WHISPER_PREFETCH", "seek @${posMs}ms")
@@ -189,11 +198,10 @@ private class FastSilentAudioSink(
         private const val TARGET_RATE = 16_000
         private const val VAD_BLOCK_SAMPLES = 800 // 50ms at 16 kHz
         private const val VAD_PAUSE_BLOCKS = 3    // 150ms natural speech pause
-        private const val VAD_QUIET_RMS = 120.0
     }
 
     private val windowSamples = TARGET_RATE * windowSeconds.coerceIn(5, 25)
-    private val minSnapSamples = (windowSamples * 0.72f).toInt().coerceAtLeast(TARGET_RATE * 4)
+    private val minSnapSamples = (windowSamples * 0.55).toInt().coerceIn(TARGET_RATE * 3, windowSamples)
     private var listener: AudioSink.Listener? = null
     private var sampleRate = 44_100
     private var channelCount = 2
@@ -204,8 +212,11 @@ private class FastSilentAudioSink(
     private var ended = false
     private var streamOffsetUs = 0L
     private var currentPosUs = AudioSink.CURRENT_POSITION_NOT_SET
+    @Volatile private var awaitingSeekDiscontinuity = false
 
     private val ringBuffer = ShortArray(windowSamples)
+    private val frameRmsScratch = FloatArray((TARGET_RATE * 2) / 512 + 1)
+    private val frameSortScratch = FloatArray((TARGET_RATE * 2) / 512 + 1)
     private var ringPos = 0
     private var vadSumSq = 0.0
     private var vadCount = 0
@@ -216,7 +227,7 @@ private class FastSilentAudioSink(
     private var loggedFirstWindow = false
     private var pausedForLead = false
 
-    fun resetWindow() {
+    fun resetWindow(expectSeekDiscontinuity: Boolean = false) {
         ringPos = 0
         vadSumSq = 0.0
         vadCount = 0
@@ -225,6 +236,7 @@ private class FastSilentAudioSink(
         resamplePhase = 0.0
         ended = false
         pausedForLead = false
+        awaitingSeekDiscontinuity = expectSeekDiscontinuity
     }
 
     override fun setListener(listener: AudioSink.Listener) { this.listener = listener }
@@ -252,12 +264,16 @@ private class FastSilentAudioSink(
 
     override fun play() {}
     override fun pause() {}
-    override fun handleDiscontinuity() { resetWindow() }
+    override fun handleDiscontinuity() { resetWindow(expectSeekDiscontinuity = false) }
 
     // AI-NOTE: Do NOT gate on `playing` here! Media3 calls handleBuffer during STATE_BUFFERING
     // pre-roll BEFORE calling play(); returning false there deadlocks ExoPlayer in STATE_BUFFERING.
     // Also subtract `streamOffsetUs` (Media3 adds 1_000_000_000_000 us renderer offset!).
     override fun handleBuffer(buffer: ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int): Boolean {
+        if (awaitingSeekDiscontinuity) {
+            buffer.position(buffer.limit())
+            return true
+        }
         val ptsMs = ((presentationTimeUs - streamOffsetUs) / 1000L).coerceAtLeast(0L)
         if (!loggedFirstBuffer) {
             loggedFirstBuffer = true
@@ -266,7 +282,7 @@ private class FastSilentAudioSink(
         // Backpressure with 20s hysteresis: pause at >= maxLead, stay paused until lead drops by 20s
         val maxLeadMs = getMaxLeadMs()
         val leadMs = ptsMs - getMainPositionMs()
-        val resumeThresholdMs = (maxLeadMs - 20_000L).coerceAtLeast(maxLeadMs / 2L)
+        val resumeThresholdMs = (maxLeadMs - (maxLeadMs * 0.30).toLong().coerceIn(5_000L, 25_000L)).coerceAtLeast(maxLeadMs / 2L)
         val shouldPauseForLead = if (pausedForLead) leadMs > resumeThresholdMs else leadMs > maxLeadMs
         if (isQueueBusy() || shouldPauseForLead) {
             if (shouldPauseForLead && !pausedForLead) {
@@ -304,15 +320,36 @@ private class FastSilentAudioSink(
                     (sum / channelCount).coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
                 }
                 ringBuffer[ringPos++] = monoSample
-                vadSumSq += monoSample.toDouble() * monoSample.toDouble()
                 vadCount++
-                if (vadCount >= VAD_BLOCK_SAMPLES) {
-                    val blockRms = kotlin.math.sqrt(vadSumSq / vadCount)
-                    quietBlocks = if (blockRms < VAD_QUIET_RMS) quietBlocks + 1 else 0
-                    vadSumSq = 0.0
+                var snappedPause = false
+                if (ringPos >= minSnapSamples && vadCount >= VAD_BLOCK_SAMPLES * VAD_PAUSE_BLOCKS) {
                     vadCount = 0
+                    val tailLen = minOf(ringPos, TARGET_RATE * 2)
+                    val base = ringPos - tailLen
+                    val frameSize = 512
+                    val frames = tailLen / frameSize
+                    if (frames >= 6) {
+                        val rmsScratch = frameRmsScratch
+                        for (fi in 0 until frames) {
+                            var sumSq = 0.0
+                            val off = base + fi * frameSize
+                            for (k in 0 until frameSize) {
+                                val s = ringBuffer[off + k].toDouble() / 32768.0
+                                sumSq += s * s
+                            }
+                            rmsScratch[fi] = kotlin.math.sqrt(sumSq / frameSize).toFloat()
+                        }
+                        System.arraycopy(rmsScratch, 0, frameSortScratch, 0, frames)
+                        java.util.Arrays.sort(frameSortScratch, 0, frames)
+                        val fl = frameSortScratch[(frames * 0.15).toInt().coerceIn(0, frames - 1)]
+                        val th = (fl + 0.25f * (frameSortScratch[frames - 1] - fl)).coerceIn(0.01f, 0.25f)
+                        var quietTail = true
+                        for (fi in (frames - 5) until frames) {
+                            if (rmsScratch[fi] > th) { quietTail = false; break }
+                        }
+                        snappedPause = quietTail
+                    }
                 }
-                val snappedPause = ringPos >= minSnapSamples && quietBlocks >= VAD_PAUSE_BLOCKS
                 if (ringPos >= windowSamples || snappedPause) {
                     val copy = ringBuffer.copyOf(ringPos)
                     val durMs = (ringPos.toLong() * 1000L) / TARGET_RATE.toLong()

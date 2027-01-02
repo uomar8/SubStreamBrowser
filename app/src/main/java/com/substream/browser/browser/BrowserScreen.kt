@@ -99,6 +99,7 @@ fun BrowserScreen(
     modifier: Modifier = Modifier,
     detectedVideoCount: Int = 0,
     detectedSubCount: Int = 0,
+    isBrowserTab: Boolean = true,
     onOpenPlayer: () -> Unit = {},
 ) {
     val context = LocalContext.current; val focusManager = LocalFocusManager.current; val scope = rememberCoroutineScope()
@@ -299,7 +300,7 @@ fun BrowserScreen(
         }
     }
 
-    Column(modifier = modifier.fillMaxSize().imePadding()) {
+    Column(modifier = modifier.fillMaxSize()) {
         if (!settings.bottomAddressBar) {
             addressToolbar()
         }
@@ -369,6 +370,12 @@ fun BrowserScreen(
         }
 
         // GeckoView surface bound to the active tab's GeckoSession
+        LaunchedEffect(activeTab.session, isBrowserTab) {
+            runCatching { activeTab.session.setActive(isBrowserTab) }
+        }
+        androidx.compose.runtime.DisposableEffect(activeTab.session) {
+            onDispose { runCatching { activeTab.session.setActive(false) } }
+        }
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             AndroidView(
                 factory = { ctx ->
@@ -378,11 +385,13 @@ fun BrowserScreen(
                 },
                 update = { view ->
                     if (view.session != activeTab.session) {
+                        runCatching { view.session?.setActive(false) }
                         runCatching { view.releaseSession() }
-                        runCatching { view.setSession(activeTab.session) }
+                        runCatching { view.setSession(activeTab.session); activeTab.session.setActive(isBrowserTab) }
                     }
                 },
                 onRelease = { view ->
+                    runCatching { view.session?.setActive(false) }
                     runCatching { view.releaseSession() }
                 },
                 modifier = Modifier.fillMaxSize(),

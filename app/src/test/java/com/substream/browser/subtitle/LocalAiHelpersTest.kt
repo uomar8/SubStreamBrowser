@@ -71,7 +71,8 @@ class LocalAiHelpersTest {
         com.substream.browser.model.AiTrace.resetSession()
         com.substream.browser.model.AiTrace.debugEnabled = false
         com.substream.browser.model.AiTrace.recordLlmWindow(ok = true, elapsedMs = 1234L, thinkOn = false)
-        assertEquals(0, com.substream.browser.model.AiTrace.snapshot.value.llmOkWindows)
+        assertEquals(1, com.substream.browser.model.AiTrace.snapshot.value.llmOkWindows)
+        assertEquals(1234L, com.substream.browser.model.AiTrace.snapshot.value.llmLastMs)
 
         val pcm = WhisperSubtitleEngine.generateDifficultStressPcm(5)
         assertEquals(80_000, pcm.size)
@@ -357,7 +358,7 @@ class LocalAiHelpersTest {
             ),
         )
         assertEquals(
-            com.substream.browser.player.TranslationDotStatus.UNAVAILABLE,
+            com.substream.browser.player.TranslationDotStatus.IDLE,
             com.substream.browser.player.TranslationDotResolver.resolve(
                 com.substream.browser.data.TranslationEngineMode.LOCAL_LLM_LITERT,
                 com.substream.browser.model.AiRunState.IDLE,

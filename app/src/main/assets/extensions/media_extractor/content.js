@@ -398,7 +398,13 @@
 
   browser.runtime.onMessage.addListener((msg) => {
     if (!msg) return;
-    if (msg.type === "RESCAN_DOM") scanDom();
+    if (msg.type === "RESCAN_DOM") {
+      scanDom();
+      const videos = document.querySelectorAll("video").length;
+      const torrents = document.querySelectorAll("a[href^='magnet:'], a[href*='.torrent']").length;
+      const tracks = document.querySelectorAll("track").length;
+      sendToBg({ type: "RESCAN_COMPLETE", videos, torrents, tracks });
+    }
     if (msg.type === "PAUSE_ALL_VIDEOS") pauseAllVideos();
   });
 

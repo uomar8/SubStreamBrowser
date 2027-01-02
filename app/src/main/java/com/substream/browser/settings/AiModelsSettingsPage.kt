@@ -204,6 +204,11 @@ internal fun AiModelsSettingsPage(
 
     // Hardware Profiler, Auto/Manual Model Selector, AI Strength Presets & Tuning Parameters
     AiTuningSection(aiModelManager = aiModelManager)
+    SplitBufferingTestCard(
+        selectedLang = selectedLang,
+        translator = translator,
+        aiModelManager = aiModelManager,
+    )
     AiBenchmarkAndPromptCard(
         selectedLang = selectedLang,
         translator = translator,

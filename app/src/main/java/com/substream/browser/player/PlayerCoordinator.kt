@@ -47,6 +47,7 @@ class PlayerCoordinator(
     private val translator: KeylessGoogleTranslator,
     val whisperEngine: WhisperSubtitleEngine,
     private val ocrTuningProvider: () -> com.substream.browser.ai.OcrTuningConfig = { com.substream.browser.ai.OcrTuningConfig() },
+    val directAudioPro: com.substream.browser.subtitle.DirectAudioProEngine? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -61,6 +62,7 @@ class PlayerCoordinator(
         whisperEngine = whisperEngine,
         translator = translator,
         scope = scope,
+        directAudioPro = directAudioPro,
     )
     val pipelineStatus: StateFlow<PipelineStatus> = whisperSession.pipelineStatus
 
@@ -77,6 +79,9 @@ class PlayerCoordinator(
     private val asrGen = com.substream.browser.model.SessionGeneration()
     @Volatile var aiFeaturesEnabled: Boolean = true
     @Volatile var ocrEnabled: Boolean = true
+        private set
+    @Volatile var userForcedPlayUntilSeek: Boolean = false
+        private set
 
     init {
         com.substream.browser.model.AiTrace.coordinatorStatusProvider = { _uiState.value.statusMessage }
@@ -115,8 +120,16 @@ class PlayerCoordinator(
         if (!effective) stopAllAsr()
     }
 
-    @Volatile var userForcedPlayUntilSeek: Boolean = false
-        private set
+    fun setOcrEnabled(enabled: Boolean) {
+        ocrEnabled = enabled && aiFeaturesEnabled
+        if (!ocrEnabled) {
+            ocrGen.next()
+            ocrJob?.cancel()
+            ocrJob = null
+            playerEngine.setLiveEmbeddedCue(null)
+            bitmapOcr.close()
+        }
+    }
 
     fun playAnyway() {
         userForcedPlayUntilSeek = true
@@ -127,10 +140,59 @@ class PlayerCoordinator(
         whisperSession.cancelAutoResume()
     }
 
+    fun uiControlSnapshot(miniPlayerVisible: Boolean = false): com.substream.browser.model.AiTrace.UiControlSnapshot {
+        val p = playerEngine.exoPlayer
+        val snap = playerEngine.snapshot.value
+        return com.substream.browser.model.AiTrace.UiControlSnapshot(
+            playbackState = p.playbackState,
+            playWhenReady = p.playWhenReady,
+            mediaItemCount = p.mediaItemCount,
+            hasSelectedVideo = repository.state.value.activeVideoId != null || snap.loadedVideoId != null,
+            asrActive = _uiState.value.asrEnabled,
+            miniPlayerVisible = miniPlayerVisible,
+        )
+    }
+
+    fun togglePlayPause() {
+        val p = playerEngine.exoPlayer
+        val wasWantPlay = p.playWhenReady && p.playbackState != androidx.media3.common.Player.STATE_ENDED
+        if (wasWantPlay) {
+            onUserPaused()
+        } else if (isWhisperInitialBuffering()) {
+            playAnyway()
+        }
+        playerEngine.togglePlayPause(
+            reloadFallback = {
+                val active = repository.state.value.activeVideoId?.let { id ->
+                    repository.state.value.videos.firstOrNull { it.id == id }
+                }
+                if (active != null && active.streamType != "torrent") {
+                    playerEngine.loadVideo(active, repository.state.value.lastPlayingPositionMs, autoPlay = true)
+                    true
+                } else {
+                    false
+                }
+            },
+        )
+    }
+
+    fun closeActiveVideo(stopTorrent: () -> Unit = {}, onClosed: () -> Unit = {}) {
+        setAsrEnabled(false)
+        cancelTranslation()
+        playerEngine.setLoadedSubtitles(null, emptyList())
+        playerEngine.setLiveEmbeddedCue(null)
+        playerEngine.stopPlaybackAndBuffering()
+        stopTorrent()
+        repository.clearSelectedVideo()
+        onClosed()
+    }
+
     fun isWhisperInitialBuffering(): Boolean = whisperSession.isWaitingForBuffer()
 
     fun onPositionTick(currentPosMs: Long) {
-        if (aiFeaturesEnabled && _uiState.value.asrEnabled && whisperEngine.isModelAvailable()) {
+        if (aiFeaturesEnabled && _uiState.value.asrEnabled &&
+            (whisperEngine.isModelAvailable() || directAudioPro?.isModelAvailable() == true)
+        ) {
             if (whisperSession.onPositionTick(currentPosMs)) {
                 userForcedPlayUntilSeek = false
             }
@@ -149,12 +211,23 @@ class PlayerCoordinator(
             stopAllAsr()
             return
         }
-        val key = "${whisperEngine.isModelAvailable()}|${video?.id}|$targetLangCode|${engineMode.name}"
+        val directReady = whisperEngine.tuningConfig().subtitleAudioMode == com.substream.browser.ai.SubtitleAudioMode.DIRECT_AUDIO_PRO &&
+            directAudioPro?.isModelAvailable() == true
+        val whisperReady = whisperEngine.isModelAvailable()
+        val audioModeName = whisperEngine.tuningConfig().subtitleAudioMode.name
+        val key = "$directReady|$whisperReady|$audioModeName|${video?.id}|$targetLangCode|${engineMode.name}"
         if (key == activeAsrKey) return
         stopAllAsr()
         activeAsrKey = key
 
-        if (whisperEngine.isModelAvailable()) {
+        if (directReady || whisperReady) {
+            if (translateJob?.isActive == true || subtitleJob?.isActive == true) {
+                subtitleJob?.cancel()
+                translateJob?.cancel()
+                translateGen.next()
+                com.substream.browser.model.AiTrace.recordEvent("TR", "TRANS_CANCEL", kv = "by=switch_to_audio_ai")
+            }
+            com.substream.browser.model.AiTrace.nextGeneration()
             val trackId = repository.ensureWhisperSubtitleTrack().id
             onWhisperTrackSelected(trackId)
             whisperSession.start(video, targetLangCode, engineMode, glossary) { st ->
@@ -210,11 +283,10 @@ class PlayerCoordinator(
         }
     }
 
-    private fun stopAllAsr() {
+    fun stopAllAsr() {
         asrGen.next()
         activeAsrKey = null
         whisperSession.stop()
-        playerEngine.setWhisperAudioTapEnabled(false)
         liveVoiceEngine?.stop()
         liveVoiceEngine = null
         partialClearJob?.cancel()
@@ -235,7 +307,19 @@ class PlayerCoordinator(
             setStatusMessage("Ready: ${snap.cues.size} cues (${track.lang}).")
             return
         }
+        // Selecting the virtual Audio AI track must NOT wipe restored cues or bump gen mid-startup.
+        if (track?.url == "whisper://live") {
+            _uiState.update {
+                if (it.asrEnabled && (whisperEngine.isModelAvailable() || directAudioPro?.isModelAvailable() == true)) {
+                    it.copy(isTranslating = false, translateProgress = 0f)
+                } else {
+                    it.copy(statusMessage = "Audio AI (Live) track active — listening...", isTranslating = false, translateProgress = 0f)
+                }
+            }
+            return
+        }
         val mySubGen = subtitleGen.next()
+        com.substream.browser.model.AiTrace.nextGeneration()
         subtitleJob?.cancel()
         translateJob?.cancel()
         translateGen.next()
@@ -244,15 +328,9 @@ class PlayerCoordinator(
             _uiState.update { it.copy(statusMessage = "No subtitle track selected.", isTranslating = false, translateProgress = 0f) }
             return
         }
-        if (track.url == "whisper://live") {
-            _uiState.update {
-                if (it.asrEnabled && whisperEngine.isModelAvailable()) {
-                    it.copy(isTranslating = false, translateProgress = 0f)
-                } else {
-                    it.copy(statusMessage = "Whisper AI (Live) track active — listening...", isTranslating = false, translateProgress = 0f)
-                }
-            }
-            return
+        // Selecting a real .vtt/.srt track yields ownership of the single Gemma 4 OpenCL engine
+        if (_uiState.value.asrEnabled) {
+            setAsrEnabled(false)
         }
 
         subtitleJob = scope.launch {
@@ -315,6 +393,7 @@ class PlayerCoordinator(
         targetDisplayName: String,
     ) {
         if (cues.isEmpty()) return
+        if (_uiState.value.asrEnabled) setAsrEnabled(false)
         translateJob?.cancel()
         val myGen = translateGen.next()
         val expectedKey = playerEngine.snapshot.value.loadedSubtitleKey

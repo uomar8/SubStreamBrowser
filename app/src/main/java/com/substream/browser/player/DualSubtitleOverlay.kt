@@ -35,8 +35,8 @@ fun DualSubtitleOverlay(
     isCompactPip: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
-    val showOrig = !originalText.isNullOrBlank() && displayMode != SubtitleDisplayMode.TRANSLATED_ONLY
     val showTrans = !translatedText.isNullOrBlank() && displayMode != SubtitleDisplayMode.ORIGINAL_ONLY
+    val showOrig = !originalText.isNullOrBlank() && (displayMode != SubtitleDisplayMode.TRANSLATED_ONLY || !showTrans)
     if (!showOrig && !showTrans) return
 
     val bgAlpha = settings.subtitleBgOpacity.coerceIn(0f, 1.0f)

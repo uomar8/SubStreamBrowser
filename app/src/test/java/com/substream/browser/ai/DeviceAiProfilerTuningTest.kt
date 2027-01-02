@@ -96,7 +96,7 @@ class DeviceAiProfilerTuningTest {
             socModel = "SM8550",
         )
         assertEquals(DeviceAiTier.HIGH, sm8550Tablet.tier)
-        assertEquals(4, sm8550Tablet.recommendedThreads)
+        assertEquals(5, sm8550Tablet.recommendedThreads)
         assertTrue(DeviceAiProfiler.resolveTuning(sm8550Tablet, AiPerformanceProfile.BALANCED).llmKeepWarmWithWhisper)
 
         val weak7Gb = DeviceAiProfiler.classify(

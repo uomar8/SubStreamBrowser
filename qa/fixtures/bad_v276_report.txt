@@ -1,0 +1,304 @@
+=== SubStream Browser Debug Report (Links Redacted) ===
+Verdict: crash=YES · errs=0 · FDs=3065 · AppRAM=2754MB · flags=[clearNav=false] · alerts=[FD_CRITICAL(3065) DMABUF_LEAK(907)]
+[TEST_COMPLETE] PC/Linux verified: core(MediaModels, SessionGeneration, HttpRangeParser, InputSecurityGuard, LogSanitizer, PlaybackHeaderPolicy, TorrentStreamHelpers, GeckoTabLifecycle, PendingPromptToken, AdaptiveBufferController, PipelineState, CastHlsRewriter, LlmBatchOutputParser, OcrRoiCropper, SpeechVadDetector, SubtitleCharsetDecoder, SubtitleCleaner, WhisperCueDeduplicator, WhisperSubtitleCache, DebugReportAnalyzer, GpuGuardPolicy, CausalTraceRing, LoopbackRangeProxy) · cli(self-test, inspect, validate, sim, diff-report) · robolectric(Context, FileProvider, CrashRecorder)
+[DEVICE_DEBUG] Active detailed device logs (phone-only untested paths): MediaCodec/HW decode & AudioTrack · TextureView gestures & pinch-zoom · GeckoView WebExtension live bridge · LiteRT-LM OpenCL GPU / Whisper native ASR · ML Kit OCR frames · libtorrent4j P2P sockets · ContentProvider/Intent handoffs · PiP/FGS
+Page: [hidden]
+Lifecycle: 5 · RescanNonce: 2
+Video Telemetry: 1280x720 @ 25.00 fps · Drop=0/531 · Bitrate=2500kbps · Pixels=CHANGING (0fps)
+Stability: Load=671ms · Rebuf=0 (0ms)
+Decoders: V=avc1.4D4028 (c2.mtk.avc.decoder (HW/GPU)) · Color=Std / SDR · 8-bit · A=mp4a.40.2 · 44kHz · 2ch (c2.android.aac.decoder)
+Device: CPH2913 · API 37 · ABI=arm64-v8a · FDs=3065 · nofile=65536 · Threads=124 · Therm=NONE
+FD Buckets: sock=36 dmabuf=907 gralloc_memfd=907 gralloc_extra=907 sync=22 ashmem=29 pipe=14 file=187 other=56
+FD Top: gralloc_extra=907, dmabuf=907, gralloc_memfd=907, anon_inode=51, socket=36, ashmem=29, sync_file=22, /data/data/com.substream.browser/files/...=16
+Perf: CPU=8% · AppRAM=2754MB · Gfx=1618MB · FreeRAM=2000MB
+Runtime Health: Java:   9 → 103 MB (+94) | Native: 9 → 409 MB (+400) · peak 409 MB | FDs:    163 → 3065 (+2902) · peak 3297 | Thread: 31 → 124 (+93) · peak 131 | Therm:  NONE · lowMem=false
+Milestones: app_create(fd=163,dma=0,nat=9MB) → after_gecko_create(fd=170,dma=0,nat=16MB) → before_llm_init_GPU(fd=333,dma=8,nat=48MB) → after_llm_init_GPU(fd=3285,dma=1009,nat=377MB) → before_llm_init_GPU(fd=591,dma=113,nat=104MB) → after_llm_init_GPU(fd=3297,dma=1012,nat=388MB)
+Settings (Sub/Trans): lang=ar · mode=TRANSLATED_ONLY · engine=LOCAL_LLM_LITERT · autoTrans=true · cleanAds=true · aiOn=true · ocrOn=true · glossary=0 · font=16/12sp
+Settings (Browser/Player): track=false · https=false · desktop=false · adPopups=false · extApps=false · jsDlg=false · touchPlay=false · clearNav=false(rt=false) · hideNoAudio=false · noDash=false(rt=false) · swDec=false(dec=c2.mtk.avc.decoder (HW/GPU)) · cache=OFF · autoBuf=true(180s) · pausePrep=false · amoled=false · dynColor=false · bottomBar=false · hud=true
+Settings (AI Tuning): preset=AUTO · autoModel=true · backend=AUTO · prewarm=false · mtp=false · think=false(256) · temp=0.25 · topK=40 · topP=0.9 · maxTok=2048 · win=4 · ctx=3 · wT=5 · wWin=12s · wPre=26s · wLead=77s
+Settings (OCR Tuning): preset=AUTO prep=AUTO maxW=1280 up=true grid=8 tol=0 gap=150ms conf=45% minCh=2 ratio=20% strip=true merge=false maxL=4
+Hardware Profile: 11.0 GB RAM (1.9 GB free) · 8 cores (5 big) · MT6995 · GPU OpenCL · Flagship (8+ GB RAM)
+Resolved AI Tuning (BALANCED): profile=BALANCED | LLM(gpu=true,micro=3,batch=6,ctx=2,maxTok=2048,think=false,warm=false) | Whisper(t=5,win=12s,pre=30s,lead=360s,warm=true) | OCR(w=1280,gap=150ms,prep=AUTO,warm=true)
+AI Status: LLM=[GPU · ON HOLD · FAST · GPU (OpenCL) · gemma-4-E2B-it.litertlm · ok=9/9 · last=3254ms avg=4815ms · think=false] · Whisper=[CPU 0T · IDLE · — · — · win=0 · last=0ms/0ms]
+AI Last Events: LLM=[ready backend=GPU (OpenCL) initMs=4691 | LLM_WINDOW: ok 4/4 ms=3254 think=false] · Whisper=[WHISPER_PREFETCH: paused at lead=280s] · OCR=[idle] · MediaEnhance=[UNSUPPORTED]
+Last Player Error: none
+Buffer Policy: ewma=2100kbps · front=225s · back=75s · resume=20s (Slow net)
+Torrent: idle
+Coordinator: Translation stopped.
+Last Subtitle Load: Parsed 82 cues (vtt, inline (5413 B)). First: [17375ms..19458ms] "[hidden-text]"
+Videos (1):
+  - [mp4/webrequest/gecko-webrequest] score=80 playing=false sepAudio=false hdrs=[Origin, User-Agent, Referer] url=[hidden-url:.mp4]
+Subtitles (3):
+  - [vtt/whisper-asr] lang=auto label=Audio AI (Live) sel=true inline=0chars url=[hidden-url]
+  - [vtt/vidstack-player] lang=en-us label=English sel=false inline=5375chars url=[hidden-url:.vtt]
+  - [vtt/vidstack-player] lang=es-es label=Spanish sel=false inline=0chars url=[hidden-url:.vtt]
+=== Last Crash ===
+Version: 2.7.6
+Time: 2027-01-02 13:46:57 (LOW_MEMORY_LMK)
+PSS: 0 MB · RSS: 62 MB
+Desc: 
+
+=== Episode Stream Test History (Persisted) ===
+[2027-01-02 13:44:15] mode=DIRECT_AUDIO_PRO · PASS · SAFE · pred=20.0s vs need=3.6s (spread=-16.4s) · stalls=0
+Net: p10=217.8 med=217.8 Mbps (n=1 · vs 720p/3.5Mbps)
+Audio AI: RTF 0.36x (gemma-4-E2B-it.litertlm · 6s=0.31x · 11s=0.36x)
+Translate: merged (single-pass)
+DSP Gate: musicSkip=100% · voiceRecall=100% · margin=5.96s · therm=NONE (COOL)
+Auto-Tuned: vidBuf=13s · preBuf=16s · maxLead=81s
+SRC: And so my fellow Americans ask not what your country can do for you, ask what you can do for your country.
+TR: وهكذا يا رفاقي الأمريكيين | لا تسألوا ما يمكن لدولتكم أن تفعله من أجلكم | بل اسألوا ما يمكنكم أن تفعلوه من أجل دولتكم.
+  [00] COLD OPEN   RUN  vid=0.16s asr=3.57s mt=0.00s
+  [01] COLD OPEN   RUN  vid=0.16s asr=3.57s mt=0.00s
+  [02] OP MUSIC    SKIP vid=0.16s asr=0.00s mt=0.00s
+  [03] OP MUSIC    SKIP vid=0.16s asr=0.00s mt=0.00s
+  [04] DENSE VOICE RUN  vid=0.16s asr=3.57s mt=0.00s
+  [05] DIALOGUE    RUN  vid=0.16s asr=3.57s mt=0.00s
+  [06] SILENCE     SKIP vid=0.16s asr=0.00s mt=0.00s
+  [07] BGM MUSIC   SKIP vid=0.16s asr=0.00s mt=0.00s
+  [08] CLIMAX      RUN  vid=0.16s asr=3.57s mt=0.00s
+  [09] CLIMAX      RUN  vid=0.16s asr=3.57s mt=0.00s
+  [10] OUTRO SIL   SKIP vid=0.16s asr=0.00s mt=0.00s
+  [11] POST-CREDIT RUN  vid=0.16s asr=3.57s mt=0.00s
+--- RUN ---
+[2027-01-02 14:40:06] mode=DIRECT_AUDIO_PRO · PASS · SAFE · pred=17.9s vs need=3.9s (spread=-14.0s) · stalls=0
+Net: p10=46.1 med=92.2 Mbps (n=2 · vs 1080p/6.0Mbps)
+Audio AI: RTF 0.39x (gemma-4-E2B-it.litertlm · 6s=0.29x · 11s=0.39x)
+Translate: merged (single-pass)
+DSP Gate: musicSkip=100% · voiceRecall=100% · margin=13.95s · therm=NONE (COOL)
+Auto-Tuned: vidBuf=30s · preBuf=32s · maxLead=69s
+SRC: And so my fellow Americans ask not what your country can do for you, ask what you can do for your country.
+TR: وهكذا يا رفاقي الأمريكيين | لا تسألوا ما يمكن لدولتكم أن تفعله من أجلكم | بل اسألوا ما يمكنكم أن تفعلوه من أجل دولتكم.
+  [00] COLD OPEN   RUN  vid=1.30s asr=3.94s mt=0.00s
+  [01] COLD OPEN   RUN  vid=1.30s asr=3.94s mt=0.00s
+  [02] OP MUSIC    SKIP vid=1.30s asr=0.00s mt=0.00s
+  [03] OP MUSIC    SKIP vid=1.30s asr=0.00s mt=0.00s
+  [04] DENSE VOICE RUN  vid=1.30s asr=3.94s mt=0.00s
+  [05] DIALOGUE    RUN  vid=1.30s asr=3.94s mt=0.00s
+  [06] SILENCE     SKIP vid=1.30s asr=0.00s mt=0.00s
+  [07] BGM MUSIC   SKIP vid=1.30s asr=0.00s mt=0.00s
+  [08] CLIMAX      RUN  vid=1.30s asr=3.94s mt=0.00s
+  [09] CLIMAX      RUN  vid=1.30s asr=3.94s mt=0.00s
+  [10] OUTRO SIL   SKIP vid=1.30s asr=0.00s mt=0.00s
+  [11] POST-CREDIT RUN  vid=1.30s asr=3.94s mt=0.00s
+--- RUN ---
+[2027-01-02 14:40:19] mode=DIRECT_AUDIO_PRO · PASS · SAFE · pred=32.0s vs need=3.7s (spread=-28.3s) · stalls=0
+Net: p10=223.5 med=223.5 Mbps (n=1 · vs 1080p/6.0Mbps)
+Audio AI: RTF 0.37x (gemma-4-E2B-it.litertlm · 6s=0.29x · 11s=0.37x)
+Translate: merged (single-pass)
+DSP Gate: musicSkip=100% · voiceRecall=100% · margin=10.82s · therm=NONE (COOL)
+Auto-Tuned: vidBuf=22s · preBuf=26s · maxLead=77s
+SRC: And so my fellow Americans ask not what your country can do for you, ask what you can do for your country.
+TR: وهكذا يا رفاقي الأمريكيين | لا تسألوا ما يمكن لدولتكم أن تفعله من أجلكم | بل اسألوا ما يمكنكم أن تفعلوه من أجل دولتكم.
+  [00] COLD OPEN   RUN  vid=0.27s asr=3.67s mt=0.00s
+  [01] COLD OPEN   RUN  vid=0.27s asr=3.67s mt=0.00s
+  [02] OP MUSIC    SKIP vid=0.27s asr=0.00s mt=0.00s
+  [03] OP MUSIC    SKIP vid=0.27s asr=0.00s mt=0.00s
+  [04] DENSE VOICE RUN  vid=0.27s asr=3.67s mt=0.00s
+  [05] DIALOGUE    RUN  vid=0.27s asr=3.67s mt=0.00s
+  [06] SILENCE     SKIP vid=0.27s asr=0.00s mt=0.00s
+  [07] BGM MUSIC   SKIP vid=0.27s asr=0.00s mt=0.00s
+  [08] CLIMAX      RUN  vid=0.27s asr=3.67s mt=0.00s
+  [09] CLIMAX      RUN  vid=0.27s asr=3.67s mt=0.00s
+  [10] OUTRO SIL   SKIP vid=0.27s asr=0.00s mt=0.00s
+  [11] POST-CREDIT RUN  vid=0.27s asr=3.67s mt=0.00s
+#EVT t_ms|sid:gen|sub|op|dur|kv
+1465749871|0:0|SYS|FD_MILESTONE|0|at=app_create,fd=163,dma=0,file=128,nat=9MB
+1465749920|0:0|SYS|FD_MILESTONE|0|at=after_gecko_create,fd=170,dma=0,file=129,nat=16MB
+1465768563|0:0|LINK|LINK_TO_PLAYER|0|tab videos=1 subs=2
+1465768794|0:0|LINK|LINK_PLAYER_VIDEO|0|type=mp4 src=gecko-webrequest action=load_engine
+1465768815|0:0|LINK|LINK_PLAYER_SUB|0|fmt=vtt src=vidstack-player lang=en-us inline=5375chars
+1465768976|0:0|TRANS|TRANS_START|0|engine=LOCAL_LLM_LITERT cues=82 to=ar
+1465768983|0:0|LLM|LLM_INIT|0|model=gemma-4-E2B-it.litertlm size=2366MB backend=AUTO maxTok=2048 mtp=false
+1465769067|0:0|SYS|FD_MILESTONE|0|at=before_llm_init_GPU,fd=333,dma=8,file=171,nat=48MB
+1465769466|0:0|EX|PLAYER_READY|671|1280x720 dur=629840ms load=671ms
+1465773019|0:0|SYS|FD_MILESTONE|0|at=after_llm_init_GPU,fd=3285,dma=1009,file=187,nat=377MB
+1465773020|0:0|LLM|LLM_INIT|0|ready backend=GPU (OpenCL) initMs=4037
+1465773021|0:0|LM|LLM_INIT|4037|backend=GPU (OpenCL)
+1465777041|0:0|LLM|LLM_WINDOW|0|ok 3/3 ms=8057 think=false
+1465778310|0:0|LLM|LLM_WINDOW|0|ok 1/1 ms=1263 think=false
+1465779532|0:0|WHISPER|WHISPER_CACHE|0|restored 84 cues up to 280793ms
+1465779532|0:0|AUDIO|AUDIO_MODE|0|Direct Audio Pro active (lang=Arabic (العربية))
+1465779540|0:0|WHISPER|WHISPER_PREFETCH|0|started @280793ms stream=mp4 audioOnly=false
+1465779601|0:0|LINK|LINK_PLAYER_SUB|0|fmt=vtt src=whisper-asr lang=auto inline=0chars
+1465780719|0:0|WHISPER|WHISPER_PREFETCH|0|sink configured 44100Hz ch=2 enc=2 win=12s
+1465780719|0:0|WHISPER|WHISPER_PREFETCH|0|first buffer pts=280814ms (raw=1000280814ms off=1000000000ms)
+1465780720|0:0|WHISPER|WHISPER_PREFETCH|0|paused at lead=280s
+1465783215|0:0|LLM|LLM_WINDOW|0|ok 4/4 ms=4902 think=false
+1465844807|0:0|TRANS|TRANS_START|0|engine=LOCAL_LLM_LITERT cues=84 to=ar
+1465845234|0:0|LLM|LLM_INIT|0|model=gemma-4-E2B-it.litertlm size=2366MB backend=AUTO maxTok=2048 mtp=false
+1465845323|0:0|SYS|FD_MILESTONE|0|at=before_llm_init_GPU,fd=591,dma=113,file=185,nat=104MB
+1465849920|0:0|SYS|FD_MILESTONE|0|at=after_llm_init_GPU,fd=3297,dma=1012,file=191,nat=388MB
+1465849925|0:0|LLM|LLM_INIT|0|ready backend=GPU (OpenCL) initMs=4691
+1465849926|0:0|LM|LLM_INIT|4691|backend=GPU (OpenCL)
+1465854103|0:0|LLM|LLM_WINDOW|0|ok 3/3 ms=9270 think=false
+1465855938|0:0|LLM|LLM_WINDOW|0|ok 1/1 ms=1828 think=false
+1465861408|0:0|LLM|LLM_WINDOW|0|ok 4/4 ms=5460 think=false
+1465866769|0:0|LLM|LLM_WINDOW|0|ok 4/4 ms=5356 think=false
+1465870727|0:0|LLM|LLM_WINDOW|0|ok 4/4 ms=3952 think=false
+1465872073|0:0|TRANS|TRANS_CANCEL|0|user stopped
+1465873988|0:0|LLM|LLM_WINDOW|0|ok 4/4 ms=3254 think=false
+1465878161|0:0|MEDIA|MEDIA_ENHANCE|0|unsupported on this device
+Logs:
+  [15:29:06] MEDIA_ENHANCE: unsupported on this device
+  [15:29:02] LLM_WINDOW: ok 4/4 ms=3254 think=false
+  [15:29:00] TRANS_CANCEL: user stopped
+  [15:28:59] LLM_WINDOW: ok 4/4 ms=3952 think=false
+  [15:28:55] LLM_WINDOW: ok 4/4 ms=5356 think=false
+  [15:28:50] LLM_WINDOW: ok 4/4 ms=5460 think=false
+  [15:28:44] LLM_WINDOW: ok 1/1 ms=1828 think=false
+  [15:28:42] LLM_WINDOW: ok 3/3 ms=9270 think=false
+  [15:28:38] LLM_INIT: ready backend=GPU (OpenCL) initMs=4691
+  [15:28:33] LLM_INIT: model=gemma-4-E2B-it.litertlm size=2366MB backend=AUTO maxTok=2048 mtp=false
+  [15:28:33] TRANS_START: engine=LOCAL_LLM_LITERT cues=84 to=ar
+  [15:27:31] LLM_WINDOW: ok 4/4 ms=4902 think=false
+  [15:27:29] WHISPER_PREFETCH: paused at lead=280s
+  [15:27:29] WHISPER_PREFETCH: first buffer pts=280814ms (raw=1000280814ms off=1000000000ms)
+  [15:27:29] WHISPER_PREFETCH: sink configured 44100Hz ch=2 enc=2 win=12s
+  [15:27:28] LINK_PLAYER_SUB: fmt=vtt src=whisper-asr lang=auto inline=0chars
+  [15:27:28] WHISPER_PREFETCH: started @280793ms stream=mp4 audioOnly=false
+  [15:27:28] AUDIO_MODE: Direct Audio Pro active (lang=Arabic (العربية))
+  [15:27:28] WHISPER_CACHE: restored 84 cues up to 280793ms
+  [15:27:27] LLM_WINDOW: ok 1/1 ms=1263 think=false
+  [15:27:25] LLM_WINDOW: ok 3/3 ms=8057 think=false
+  [15:27:21] LLM_INIT: ready backend=GPU (OpenCL) initMs=4037
+  [15:27:18] PLAYER_READY: 1280x720 dur=629840ms load=671ms
+  [15:27:17] LLM_INIT: model=gemma-4-E2B-it.litertlm size=2366MB backend=AUTO maxTok=2048 mtp=false
+  [15:27:17] TRANS_START: engine=LOCAL_LLM_LITERT cues=82 to=ar
+  [15:27:17] SUB_LOAD: Parsed 82 cues (vtt, inline (5413 B)). First: [17375ms..19458ms] "[hidden-text]"
+  [15:27:17] LINK_PLAYER_SUB: fmt=vtt src=vidstack-player lang=en-us inline=5375chars
+  [15:27:17] PLAYER_LOAD: mp4 [hidden-url:.mp4] sepAudio=false
+  [15:27:17] LINK_PLAYER_VIDEO: type=mp4 src=gecko-webrequest action=load_engine
+  [15:27:17] LINK_TO_PLAYER: tab videos=1 subs=2
+  [15:27:09] RESCAN_COMPLETE: videos=0 torrents=0 tracks=0
+  [15:27:09] EXT[RESCAN_COMPLETE]:  
+  [15:27:09] RESCAN_COMPLETE: videos=0 torrents=0 tracks=0
+  [15:27:09] EXT[RESCAN_COMPLETE]:  
+  [15:27:09] EXT[NAVIGATION_SPA]: [hidden-url] 
+  [15:27:09] EXT[NAVIGATION_SPA]: [hidden-url] 
+  [15:27:09] RESCAN_COMPLETE: videos=1 torrents=0 tracks=2
+  [15:27:09] EXT[RESCAN_COMPLETE]:  
+  [15:27:09] EXT[NAVIGATION_SPA]: [hidden-url] 
+  [15:27:03] EXT[SUBTITLE]: english.vtt (und) sel=false inline=5375chars [hidden-url:.vtt]
+  [15:27:03] EXT[VIDEO_DETECTED]: [hidden-url:.mp4] 
+  [15:27:02] EXT[SUBTITLE]: English (en-us) sel=true inline=0chars [hidden-url:.vtt]
+  [15:27:02] EXT[SUBTITLE]: Spanish (es-es) sel=false inline=0chars [hidden-url:.vtt]
+  [15:27:02] EXT[SUBTITLE]: English (en-us) sel=false inline=0chars [hidden-url:.vtt]
+  [15:27:01] RESCAN_COMPLETE: videos=0 torrents=0 tracks=0
+  [15:27:01] EXT[RESCAN_COMPLETE]:  
+  [15:27:01] EXT[NAVIGATION_SPA]: [hidden-url] 
+  [15:27:01] RESCAN_COMPLETE: videos=0 torrents=0 tracks=0
+  [15:27:01] EXT[RESCAN_COMPLETE]:  
+  [15:27:01] GECKO: Rescan requested (port=true, preserving webRequest).
+  [15:26:59] GECKO: Bidirectional native port connected.
+  [15:26:59] GECKO: Rescan requested (port=false, preserving webRequest).
+  [15:26:59] SETTINGS_SYNC: debugHud=true
+=== App Logcat (self-PID, Links Redacted) ===
+01-02 15:29:05.989 E/SurfaceViewWrapper( 7423): TextureView doesn't support background color.
+01-02 15:29:06.001 I/Surface ( 7423): Creating surface for consumer SurfaceTexture-0-7423-0 with slotExpansion=0 for 64 slots
+01-02 15:29:06.011 E/SurfaceViewWrapper( 7423): TextureView doesn't support background color.
+01-02 15:29:06.034 I/Surface ( 7423): Creating surface for consumer SurfaceTexture-0-7423-0 with slotExpansion=0 for 64 slots
+01-02 15:29:06.046 E/SurfaceViewWrapper( 7423): TextureView doesn't support background color.
+01-02 15:29:06.067 I/Surface ( 7423): Creating surface for consumer SurfaceTexture-0-7423-0 with slotExpansion=0 for 64 slots
+01-02 15:29:06.079 E/SurfaceViewWrapper( 7423): TextureView doesn't support background color.
+01-02 15:29:06.100 I/Surface ( 7423): Creating surface for consumer SurfaceTexture-0-7423-0 with slotExpansion=0 for 64 slots
+01-02 15:29:06.113 E/SurfaceViewWrapper( 7423): TextureView doesn't support background color.
+01-02 15:29:06.133 I/Surface ( 7423): Creating surface for consumer SurfaceTexture-0-7423-0 with slotExpansion=0 for 64 slots
+01-02 15:29:06.145 E/SurfaceViewWrapper( 7423): TextureView doesn't support background color.
+01-02 15:29:06.166 I/Surface ( 7423): Creating surface for consumer SurfaceTexture-0-7423-0 with slotExpansion=0 for 64 slots
+01-02 15:29:06.177 E/SurfaceViewWrapper( 7423): TextureView doesn't support background color.
+01-02 15:29:06.188 I/Surface ( 7423): Creating surface for consumer SurfaceTexture-0-7423-0 with slotExpansion=0 for 64 slots
+01-02 15:29:06.201 E/SurfaceViewWrapper( 7423): TextureView doesn't support background color.
+01-02 15:29:06.221 I/Surface ( 7423): Creating surface for consumer SurfaceTexture-0-7423-0 with slotExpansion=0 for 64 slots
+01-02 15:29:06.233 E/SurfaceViewWrapper( 7423): TextureView doesn't support background color.
+01-02 15:29:06.243 I/Surface ( 7423): Creating surface for consumer SurfaceTexture-0-7423-0 with slotExpansion=0 for 64 slots
+01-02 15:29:06.255 E/SurfaceViewWrapper( 7423): TextureView doesn't support background color.
+01-02 15:29:06.276 I/Surface ( 7423): Creating surface for consumer SurfaceTexture-0-7423-0 with slotExpansion=0 for 64 slots
+01-02 15:29:06.290 E/SurfaceViewWrapper( 7423): TextureView doesn't support background color.
+01-02 15:29:06.309 I/Surface ( 7423): Creating surface for consumer SurfaceTexture-0-7423-0 with slotExpansion=0 for 64 slots
+01-02 15:29:06.322 E/SurfaceViewWrapper( 7423): TextureView doesn't support background color.
+01-02 15:29:06.343 I/Surface ( 7423): Creating surface for consumer SurfaceTexture-0-7423-0 with slotExpansion=0 for 64 slots
+01-02 15:29:06.353 E/SurfaceViewWrapper( 7423): TextureView doesn't support background color.
+01-02 15:29:06.365 I/Surface ( 7423): Creating surface for consumer SurfaceTexture-0-7423-0 with slotExpansion=0 for 64 slots
+01-02 15:29:06.375 E/SurfaceViewWrapper( 7423): TextureView doesn't support background color.
+01-02 15:29:06.386 I/Surface ( 7423): Creating surface for consumer SurfaceTexture-0-7423-0 with slotExpansion=0 for 64 slots
+01-02 15:29:06.399 E/SurfaceViewWrapper( 7423): TextureView doesn't support background color.
+01-02 15:29:06.420 I/Surface ( 7423): Creating surface for consumer SurfaceTexture-0-7423-0 with slotExpansion=0 for 64 slots
+01-02 15:29:06.431 E/SurfaceViewWrapper( 7423): TextureView doesn't support background color.
+01-02 15:29:06.441 I/Surface ( 7423): Creating surface for consumer SurfaceTexture-0-7423-0 with slotExpansion=0 for 64 slots
+01-02 15:29:06.450 E/SurfaceViewWrapper( 7423): TextureView doesn't support background color.
+01-02 15:29:06.464 I/Surface ( 7423): Creating surface for consumer SurfaceTexture-0-7423-0 with slotExpansion=0 for 64 slots
+01-02 15:29:06.477 E/SurfaceViewWrapper( 7423): TextureView doesn't support background color.
+01-02 15:29:06.486 I/Surface ( 7423): Creating surface for consumer SurfaceTexture-0-7423-0 with slotExpansion=0 for 64 slots
+01-02 15:29:06.501 E/SurfaceViewWrapper( 7423): TextureView doesn't support background color.
+01-02 15:29:06.519 I/Surface ( 7423): Creating surface for consumer SurfaceTexture-0-7423-0 with slotExpansion=0 for 64 slots
+01-02 15:29:06.529 E/SurfaceViewWrapper( 7423): TextureView doesn't support background color.
+01-02 15:29:06.541 I/Surface ( 7423): Creating surface for consumer SurfaceTexture-0-7423-0 with slotExpansion=0 for 64 slots
+01-02 15:29:06.555 E/SurfaceViewWrapper( 7423): TextureView doesn't support background color.
+01-02 15:29:06.575 I/Surface ( 7423): Creating surface for consumer SurfaceTexture-0-7423-0 with slotExpansion=0 for 64 slots
+01-02 15:29:06.592 E/SurfaceViewWrapper( 7423): TextureView doesn't support background color.
+01-02 15:29:06.607 I/Surface ( 7423): Creating surface for consumer SurfaceTexture-0-7423-0 with slotExpansion=0 for 64 slots
+01-02 15:29:06.622 E/SurfaceViewWrapper( 7423): TextureView doesn't support background color.
+01-02 15:29:06.639 I/Surface ( 7423): Creating surface for consumer SurfaceTexture-0-7423-0 with slotExpansion=0 for 64 slots
+01-02 15:29:06.647 E/SurfaceViewWrapper( 7423): TextureView doesn't support background color.
+01-02 15:29:06.661 I/Surface ( 7423): Creating surface for consumer SurfaceTexture-0-7423-0 with slotExpansion=0 for 64 slots
+01-02 15:29:06.672 E/SurfaceViewWrapper( 7423): TextureView doesn't support background color.
+01-02 15:29:06.684 I/Surface ( 7423): Creating surface for consumer SurfaceTexture-0-7423-0 with slotExpansion=0 for 64 slots
+01-02 15:29:06.690 E/SurfaceViewWrapper( 7423): TextureView doesn't support background color.
+01-02 15:29:06.706 I/Surface ( 7423): Creating surface for consumer SurfaceTexture-0-7423-0 with slotExpansion=0 for 64 slots
+01-02 15:29:06.712 E/SurfaceViewWrapper( 7423): TextureView doesn't support background color.
+01-02 15:29:06.729 I/Surface ( 7423): Creating surface for consumer SurfaceTexture-0-7423-0 with slotExpansion=0 for 64 slots
+01-02 15:29:06.738 E/SurfaceViewWrapper( 7423): TextureView doesn't support background color.
+01-02 15:29:06.831 I/Surface ( 7423): Creating surface for consumer SurfaceTexture-0-7423-0 with slotExpansion=0 for 64 slots
+01-02 15:29:06.853 E/SurfaceViewWrapper( 7423): TextureView doesn't support background color.
+01-02 15:29:06.859 V/r       ( 7423): Device CPH2913 is not supported
+01-02 15:29:06.871 W/ServiceBindIntentUtils( 7423): Dynamic lookup for intent failed for action: com.google.android.gms.media_effect_enhancement.service.START
+01-02 15:29:06.874 W/GmsClient( 7423): unable to connect to service: com.google.android.gms.media_effect_enhancement.service.START on com.google.android.gms
+01-02 15:29:06.879 E/SurfaceViewWrapper( 7423): TextureView doesn't support background color.
+01-02 15:29:06.885 I/Surface ( 7423): Creating surface for consumer SurfaceTexture-0-7423-0 with slotExpansion=0 for 64 slots
+01-02 15:29:06.912 E/SurfaceViewWrapper( 7423): TextureView doesn't support background color.
+01-02 15:29:06.920 I/Surface ( 7423): Creating surface for consumer SurfaceTexture-0-7423-0 with slotExpansion=0 for 64 slots
+01-02 15:29:06.938 I/Surface ( 7423): Creating surface for consumer SurfaceTexture-0-7423-0 with slotExpansion=0 for 64 slots
+01-02 15:29:06.946 E/SurfaceViewWrapper( 7423): TextureView doesn't support background color.
+01-02 15:29:06.949 E/SurfaceViewWrapper( 7423): TextureView doesn't support background color.
+01-02 15:29:06.960 I/Surface ( 7423): Creating surface for consumer SurfaceTexture-0-7423-0 with slotExpansion=0 for 64 slots
+01-02 15:29:06.975 E/SurfaceViewWrapper( 7423): TextureView doesn't support background color.
+01-02 15:29:06.982 I/Surface ( 7423): Creating surface for consumer SurfaceTexture-0-7423-0 with slotExpansion=0 for 64 slots
+01-02 15:29:07.015 I/Surface ( 7423): Creating surface for consumer SurfaceTexture-0-7423-0 with slotExpansion=0 for 64 slots
+01-02 15:29:07.026 E/SurfaceViewWrapper( 7423): TextureView doesn't support background color.
+01-02 15:29:07.037 I/Surface ( 7423): Creating surface for consumer SurfaceTexture-0-7423-0 with slotExpansion=0 for 64 slots
+01-02 15:29:07.050 E/SurfaceViewWrapper( 7423): TextureView doesn't support background color.
+01-02 15:29:07.060 I/Surface ( 7423): Creating surface for consumer SurfaceTexture-0-7423-0 with slotExpansion=0 for 64 slots
+01-02 15:29:07.069 E/SurfaceViewWrapper( 7423): TextureView doesn't support background color.
+01-02 15:29:07.083 E/SurfaceViewWrapper( 7423): TextureView doesn't support background color.
+01-02 15:29:07.092 I/Surface ( 7423): Creating surface for consumer SurfaceTexture-0-7423-0 with slotExpansion=0 for 64 slots
+01-02 15:29:07.115 I/Surface ( 7423): Creating surface for consumer SurfaceTexture-0-7423-0 with slotExpansion=0 for 64 slots
+01-02 15:29:07.125 E/SurfaceViewWrapper( 7423): TextureView doesn't support background color.
+01-02 15:29:07.136 I/Surface ( 7423): Creating surface for consumer SurfaceTexture-0-7423-0 with slotExpansion=0 for 64 slots
+01-02 15:29:07.145 E/SurfaceViewWrapper( 7423): TextureView doesn't support background color.
+01-02 15:29:07.160 I/Surface ( 7423): Creating surface for consumer SurfaceTexture-0-7423-0 with slotExpansion=0 for 64 slots
+01-02 15:29:07.172 E/SurfaceViewWrapper( 7423): TextureView doesn't support background color.
+01-02 15:29:07.181 E/SurfaceViewWrapper( 7423): TextureView doesn't support background color.
+01-02 15:29:07.214 I/Surface ( 7423): Creating surface for consumer SurfaceTexture-0-7423-0 with slotExpansion=0 for 64 slots
+01-02 15:29:07.243 E/SurfaceViewWrapper( 7423): TextureView doesn't support background color.
+01-02 15:29:07.246 I/Surface ( 7423): Creating surface for consumer SurfaceTexture-0-7423-0 with slotExpansion=0 for 64 slots
+01-02 15:29:07.268 I/Surface ( 7423): Creating surface for consumer SurfaceTexture-0-7423-0 with slotExpansion=0 for 64 slots
+01-02 15:29:07.278 E/SurfaceViewWrapper( 7423): TextureView doesn't support background color.
+01-02 15:29:07.290 I/Surface ( 7423): Creating surface for consumer SurfaceTexture-0-7423-0 with slotExpansion=0 for 64 slots
+01-02 15:29:07.305 E/SurfaceViewWrapper( 7423): TextureView doesn't support background color.
+01-02 15:29:07.312 I/Surface ( 7423): Creating surface for consumer SurfaceTexture-0-7423-0 with slotExpansion=0 for 64 slots
+01-02 15:29:07.322 E/SurfaceViewWrapper( 7423): TextureView doesn't support background color.
+01-02 15:29:07.334 I/Surface ( 7423): Creating surface for consumer SurfaceTexture-0-7423-0 with slotExpansion=0 for 64 slots
+01-02 15:29:07.343 E/SurfaceViewWrapper( 7423): TextureView doesn't support background color.
+01-02 15:29:07.356 I/Surface ( 7423): Creating surface for consumer SurfaceTexture-0-7423-0 with slotExpansion=0 for 64 slots
+01-02 15:29:07.365 E/SurfaceViewWrapper( 7423): TextureView doesn't support background color.
+01-02 15:29:07.379 I/Surface ( 7423): Creating surface for consumer SurfaceTexture-0-7423-0 with slotExpansion=0 for 64 slots
+01-02 15:29:07.388 E/SurfaceViewWrapper( 7423): TextureView doesn't support background color.
+01-02 15:29:07.400 I/Surface ( 7423): Creating surface for consumer SurfaceTexture-0-7423-0 with slotExpansion=0 for 64 slots
+01-02 15:29:07.410 E/SurfaceViewWrapper( 7423): TextureView doesn't support background color.
+01-02 15:29:07.423 I/Surface ( 7423): Creating surface for consumer SurfaceTexture-0-7423-0 with slotExpansion=0 for 64 slots
+01-02 15:29:07.432 E/SurfaceViewWrapper( 7423): TextureView doesn't support background color.
+01-02 15:29:07.445 I/Surface ( 7423): Creating surface for consumer SurfaceTexture-0-7423-0 with slotExpansion=0 for 64 slots
+01-02 15:29:07.455 E/SurfaceViewWrapper( 7423): TextureView doesn't support background color.
+01-02 15:29:07.467 I/Surface ( 7423): Creating surface for consumer SurfaceTexture-0-7423-0 with slotExpansion=0 for 64 slots
+01-02 15:29:07.476 E/SurfaceViewWrapper( 7423): TextureView doesn't support background color.
+01-02

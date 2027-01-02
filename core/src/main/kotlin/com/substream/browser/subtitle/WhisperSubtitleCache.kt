@@ -7,17 +7,14 @@ import java.security.MessageDigest
 data class CachedWhisperSession(
     val cues: List<SubtitleCue>,
     val coveredEndMs: Long,
+    val translatedLang: String? = null,
 )
 
 /**
- * AI-NOTE: Pure-Kotlin disk cache (zero org.json dependency) for Whisper-generated cues +
- * translations per (videoKey, targetLangCode). Prevents re-running Whisper.cpp on rewind/reopen.
+ * AI-NOTE: Pure-Kotlin disk cache (zero org.json dependency) for Whisper/Direct Audio Pro cues +
+ * translations per (videoKey, targetLangCode). Prevents re-running ASR or double-translating on rewind/reopen.
  */
 class WhisperSubtitleCache(private val cacheDir: File) {
-
-    init {
-        cacheDir.mkdirs()
-    }
 
     fun load(videoKey: String, targetLangCode: String): CachedWhisperSession? {
         val file = fileFor(videoKey, targetLangCode)
@@ -25,7 +22,9 @@ class WhisperSubtitleCache(private val cacheDir: File) {
         return runCatching {
             val lines = file.readLines()
             if (lines.isEmpty()) return null
-            val coveredEndMs = lines[0].toLongOrNull() ?: return null
+            val headerParts = lines[0].split('|')
+            val coveredEndMs = headerParts[0].toLongOrNull() ?: return null
+            val cachedLang = headerParts.getOrNull(1)?.takeIf { it.isNotBlank() }
             val cues = buildList {
                 for (i in 1 until lines.size) {
                     val parts = lines[i].split('\t')
@@ -38,15 +37,16 @@ class WhisperSubtitleCache(private val cacheDir: File) {
                     add(SubtitleCue(index = size, startMs = startMs, endMs = endMs, text = text, translatedText = tr))
                 }
             }
-            CachedWhisperSession(cues = cues, coveredEndMs = coveredEndMs)
+            CachedWhisperSession(cues = cues, coveredEndMs = coveredEndMs, translatedLang = cachedLang)
         }.getOrNull()
     }
 
     fun save(videoKey: String, targetLangCode: String, cues: List<SubtitleCue>, coveredEndMs: Long) {
         if (cues.isEmpty() && coveredEndMs <= 0L) return
         runCatching {
+            cacheDir.mkdirs()
             val sb = StringBuilder()
-            sb.append(coveredEndMs).append('\n')
+            sb.append(coveredEndMs).append('|').append(targetLangCode.trim().lowercase()).append('\n')
             cues.forEach { c ->
                 sb.append(c.startMs).append('\t')
                     .append(c.endMs).append('\t')

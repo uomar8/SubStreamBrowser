@@ -45,6 +45,8 @@ internal fun DebugRuntimeAuditCard() {
     var delta by remember { mutableStateOf<com.substream.browser.data.HealthDelta?>(null) }
     var fuzzResult by remember { mutableStateOf<String?>(null) }
     var fuzzBusy by remember { mutableStateOf(false) }
+    var soakBusy by remember { mutableStateOf(false) }
+    var soakResult by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(context) {
         delta = withContext(Dispatchers.IO) { RuntimeHealthTracker.currentDelta(context) }
@@ -82,6 +84,21 @@ internal fun DebugRuntimeAuditCard() {
                 ) {
                     Text(if (fuzzBusy) "Fuzzing..." else "Run Fuzz Test")
                 }
+                OutlinedButton(
+                    enabled = !soakBusy,
+                    onClick = {
+                        soakBusy = true
+                        scope.launch {
+                            val report = withContext(Dispatchers.IO) { runThreeCycleLlmLeakSoak(context) }
+                            soakResult = report
+                            AiTrace.lastLlmLabReport = report
+                            AiTrace.log("LLM_SOAK", report.lineSequence().firstOrNull().orEmpty())
+                            soakBusy = false
+                        }
+                    },
+                ) {
+                    Text(if (soakBusy) "Soaking..." else "3-Cycle Leak Soak")
+                }
             }
             delta?.let { d ->
                 val title = if (d.hasLeakWarning()) "DELTA (CHECK LEAK)" else "DELTA (STABLE)"
@@ -90,8 +107,45 @@ internal fun DebugRuntimeAuditCard() {
             fuzzResult?.let { summary ->
                 DebugTraceBlock("ADVERSARIAL FUZZ RESULT", summary, isError = summary.contains("FAIL"))
             }
+            soakResult?.let { summary ->
+                DebugTraceBlock("3-CYCLE LLM LEAK SOAK", summary, isError = summary.contains("FAIL"))
+            }
         }
     }
+}
+
+private suspend fun runThreeCycleLlmLeakSoak(context: android.content.Context): String {
+    val app = context.applicationContext as? com.substream.browser.SubStreamApp
+        ?: return "FAIL: SubStreamApp unavailable"
+    val container = app.container
+    val modelFile = container.aiModelManager.getActiveLlmModelFile()
+        ?: return "SKIP: no local LLM model downloaded"
+    val holder = container.llmEngineHolder
+    val before = RuntimeHealthTracker.capture(context)
+    val lines = mutableListOf<String>()
+    repeat(3) { idx ->
+        runCatching {
+            val res = holder.withLease("SOAK_${idx + 1}", com.substream.browser.subtitle.LlmEngineKey.forModel(modelFile, useGpu = true, maxNumTokens = 2048, enableAudioCpu = true)) { lease ->
+                lease.runTurn(
+                    com.google.ai.edge.litertlm.ConversationConfig(),
+                    com.google.ai.edge.litertlm.Contents.of(com.google.ai.edge.litertlm.Content.Text("Say OK")),
+                    maxOutputToken = 8,
+                )
+            }
+            holder.evictNow("soak_cycle_${idx + 1}")
+            val snap = RuntimeHealthTracker.capture(context)
+            lines += "cycle=${idx + 1} len=${res.length} fd=${snap.fdCount} natMB=${snap.nativeHeapMb}"
+        }.onFailure { err ->
+            if (err is kotlinx.coroutines.CancellationException) throw err
+            lines += "cycle=${idx + 1} ERR=${err.javaClass.simpleName}: ${err.message?.take(60)}"
+        }
+    }
+    val after = RuntimeHealthTracker.capture(context)
+    val dFd = after.fdCount - before.fdCount
+    val dNat = after.nativeHeapMb - before.nativeHeapMb
+    val pass = dFd <= 10 && dNat <= 20 && lines.none { "ERR=" in it }
+    val header = "${if (pass) "PASS" else "FAIL"}: Δfd=$dFd Δnat=${dNat}MB (before fd=${before.fdCount} nat=${before.nativeHeapMb}MB -> after fd=${after.fdCount} nat=${after.nativeHeapMb}MB)"
+    return (listOf(header) + lines).joinToString("\n")
 }
 
 private suspend fun runAdversarialParserFuzz(): String {

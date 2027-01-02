@@ -1,53 +1,46 @@
 package com.substream.browser.subtitle
 
 import android.content.Context
-import com.google.ai.edge.litertlm.Backend
+import com.google.ai.edge.litertlm.Content
 import com.google.ai.edge.litertlm.Contents
 import com.google.ai.edge.litertlm.ConversationConfig
-import com.google.ai.edge.litertlm.Engine
-import com.google.ai.edge.litertlm.EngineConfig
+import com.google.ai.edge.litertlm.NoRepeatNgramConfig
+import com.google.ai.edge.litertlm.RepetitionPenaltyConfig
+import com.google.ai.edge.litertlm.SamplerConfig
+import com.google.ai.edge.litertlm.ThinkingConfig
 import com.substream.browser.ai.AiModelManager
+import com.substream.browser.ai.LlmBackendPref
+import com.substream.browser.ai.LocalBackendHealth
 import com.substream.browser.model.SubtitleCue
 import com.substream.browser.model.TargetLanguage
-import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.io.File
-import java.util.concurrent.Executors
 
 /**
  * Context-Aware On-Device LLM Subtitle Translator powered by Google LiteRT-LM.
  *
- * - Runs 100% offline on GPU (OpenCL) with automatic fallback to CPU (XNNPACK).
- * - Translates 6-cue windows with preceding dialogue context so idioms, tone,
- *   and Arabic gender/pronouns stay coherent across scenes.
- * - Falls back seamlessly to [OfflineMlKitTranslator] if no model is downloaded
- *   or if a block cannot be aligned cleanly.
+ * - Consumer only: delegates ALL native Engine ownership to the shared [LlmEngineHolder].
+ * - Translates micro-batched cue windows with preceding dialogue context.
+ * - Falls back seamlessly to [OfflineMlKitTranslator] if no model is downloaded or alignment fails.
  */
 class LocalLlmTranslator(
     context: Context,
     private val modelManager: AiModelManager,
     private val fallbackMlKit: OfflineMlKitTranslator,
+    private val engineHolder: LlmEngineHolder,
 ) {
     private val appContext = context.applicationContext
-    private val cacheDir = File(appContext.filesDir, "litert_lm_cache").apply { mkdirs() }
-    private val gpuHealth = com.substream.browser.ai.LocalBackendHealth(appContext)
-    private val llmDispatcher = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "SubStream-LLM").apply { isDaemon = true }
-    }.asCoroutineDispatcher()
-    private val engineMutex = Mutex()
-    // AI-NOTE: Serializes GPU Conversation sessions so VTT + Whisper never allocate 2 KV caches concurrently.
-    private val inferMutex = Mutex()
-    private val prewarmScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + llmDispatcher)
-    private val mtpFailedModels = mutableSetOf<String>()
-    private var engine: Engine? = null
-    private var loadedModelKey: String? = null
-    private var warmedModelKey: String? = null
+    private val gpuHealth = LocalBackendHealth(appContext)
+    private val llmDispatcher = kotlinx.coroutines.Dispatchers.IO
+    private val prewarmScope = CoroutineScope(SupervisorJob() + llmDispatcher)
+    @Volatile private var warmedModelKey: String? = null
     @Volatile var activeBackendLabel: String = "Idle"
         private set
+    @Volatile var aiFeaturesEnabledProvider: () -> Boolean = { true }
 
     companion object {
         // AI-NOTE: Matches "[1] Text", "1) Text", "1. Text", "1: Text", "1- Text" (fixed in v1.4.1; earlier regex required punctuation after ']').
@@ -130,140 +123,60 @@ class LocalLlmTranslator(
         prewarmScope.launch { prewarmIfEnabled() }
     }
 
+    private suspend fun runInferTurnTimed(
+        prompt: String,
+        sampler: SamplerConfig,
+        maxOut: Int,
+        thinkCfg: ThinkingConfig,
+    ): Pair<String, Long> {
+        if (!aiFeaturesEnabledProvider()) error("AI Features are turned off in Settings.")
+        val mf = modelManager.getActiveLlmModelFile()
+            ?: error("No local LLM downloaded. Open Settings → On-Device AI Models to download Gemma 4 or Qwen.")
+        val t = modelManager.tuning.config.value
+        val useGpu = t.llmBackend != LlmBackendPref.CPU_ONLY && !gpuHealth.shouldForceCpu(mf.absolutePath)
+        val key = LlmEngineKey.forModel(mf, useGpu = useGpu, maxNumTokens = t.llmMaxTokens, enableAudioCpu = true)
+        val rep = RepetitionPenaltyConfig(1.05f, 0.20f, 0.20f, 64)
+        val ng = NoRepeatNgramConfig(4, 64)
+        return engineHolder.withLease("TEXT", key) { lease ->
+            com.substream.browser.model.AiTrace.setLlmState(com.substream.browser.model.AiRunState.ACTIVE)
+            try {
+                val tTurn = System.nanoTime()
+                val reply = lease.runTurn(ConversationConfig(samplerConfig = sampler), Contents.of(Content.Text(prompt)), maxOut, thinkCfg, rep, ng)
+                val inferMs = (System.nanoTime() - tTurn) / 1_000_000L
+                reply to inferMs
+            } finally {
+                activeBackendLabel = engineHolder.activeBackendLabel
+                com.substream.browser.model.AiTrace.recordLlmReady(mf.name, engineHolder.activeBackendLabel)
+                com.substream.browser.model.AiTrace.setLlmState(com.substream.browser.model.AiRunState.ON_HOLD)
+            }
+        }
+    }
+
+    private suspend fun runInferTurn(
+        prompt: String,
+        sampler: SamplerConfig,
+        maxOut: Int,
+        thinkCfg: ThinkingConfig,
+    ): String = runInferTurnTimed(prompt, sampler, maxOut, thinkCfg).first
+
     /** Pre-warms the active LLM into GPU Ready (ON HOLD) state + runs a 1-token dummy pass so first inference has zero pipeline stutter. */
     suspend fun prewarmIfEnabled() = withContext(llmDispatcher) {
         if (!modelManager.tuning.config.value.gpuPrewarmReady || !isModelAvailable()) return@withContext
         runCatching {
-            inferMutex.withLock {
-                val eng = ensureEngine()
-                val key = loadedModelKey
-                if (key != null && warmedModelKey != key) {
-                    val t0 = System.nanoTime()
-                    val tuning = modelManager.tuning.config.value
-                    val sampler = com.google.ai.edge.litertlm.SamplerConfig(
-                        topK = tuning.llmTopK,
-                        topP = tuning.llmTopP.toDouble(),
-                        temperature = tuning.llmTemperature.toDouble(),
-                    )
-                    com.substream.browser.model.AiTrace.setLlmState(com.substream.browser.model.AiRunState.LOADING)
-                    try {
-                        eng.createConversation(ConversationConfig(samplerConfig = sampler)).use { conv ->
-                            conv.sendMessage(
-                                text = "Hi",
-                                repetitionPenaltyConfig = com.google.ai.edge.litertlm.RepetitionPenaltyConfig(1.15f, 0.20f, 0.20f, 64),
-                                noRepeatNgramConfig = com.google.ai.edge.litertlm.NoRepeatNgramConfig(4, 64),
-                                maxOutputToken = 1,
-                                thinkingConfig = com.google.ai.edge.litertlm.ThinkingConfig(
-                                    enableThinking = false,
-                                    thinkingTokenBudget = 0,
-                                ),
-                            )
-                        }
-                        warmedModelKey = key
-                        val warmMs = (System.nanoTime() - t0) / 1_000_000L
-                        com.substream.browser.model.AiTrace.log("LLM_WARMUP", "1-tok ok warmMs=$warmMs")
-                    } finally {
-                        com.substream.browser.model.AiTrace.setLlmState(com.substream.browser.model.AiRunState.ON_HOLD)
-                    }
-                }
-            }
+            val mf = modelManager.getActiveLlmModelFile() ?: return@withContext
+            if (warmedModelKey == mf.absolutePath) return@withContext
+            val t0 = System.nanoTime()
+            val t = modelManager.tuning.config.value
+            val sampler = SamplerConfig(t.llmTopK, t.llmTopP.toDouble(), t.llmTemperature.toDouble())
+            runInferTurn("Hi", sampler, 1, ThinkingConfig(false, 0))
+            warmedModelKey = mf.absolutePath
+            val warmMs = (System.nanoTime() - t0) / 1_000_000L
+            com.substream.browser.model.AiTrace.log("LLM_WARMUP", "1-tok ok warmMs=$warmMs")
+            com.substream.browser.model.AiTrace.recordEvent("LM", "LLM_WARMUP", durMs = warmMs, kv = "1-tok ok")
         }.onFailure { e ->
-            if (e is kotlinx.coroutines.CancellationException) throw e
+            if (e is CancellationException) throw e
             com.substream.browser.model.AiTrace.log("LLM_WARMUP_ERR", "${e.javaClass.simpleName}: ${e.message?.take(100)}")
         }
-    }
-
-    @OptIn(com.google.ai.edge.litertlm.ExperimentalApi::class)
-    private suspend fun ensureEngine(): Engine = engineMutex.withLock {
-        val modelFile = modelManager.getActiveLlmModelFile()
-            ?: error("No local LLM downloaded. Open Settings → On-Device AI Models to download Gemma 4 or Qwen.")
-        val tuning = modelManager.tuning.config.value
-        val allowMtp = tuning.enableMtpSpeculative && modelFile.absolutePath !in mtpFailedModels
-        val modelKey = "${modelFile.absolutePath}|${tuning.llmBackend.name}|${tuning.llmMaxTokens}|$allowMtp"
-        val existing = engine
-        if (existing != null && existing.isInitialized() && loadedModelKey == modelKey) {
-            return existing
-        }
-        closeEngineLocked()
-
-        com.substream.browser.model.AiTrace.setLlmState(com.substream.browser.model.AiRunState.LOADING)
-        com.substream.browser.model.AiTrace.log(
-            "LLM_INIT",
-            "model=${modelFile.name} size=${modelFile.length() / 1048576}MB backend=${tuning.llmBackend.name} maxTok=${tuning.llmMaxTokens} mtp=$allowMtp",
-        )
-        fun tryInit(tag: String, backend: Backend, useMtp: Boolean): Result<Engine> = runCatching {
-            val isGpu = backend is Backend.GPU
-            if (isGpu) gpuHealth.markGpuInitStarted(modelFile.absolutePath)
-            val candidate = Engine(
-                EngineConfig(
-                    modelPath = modelFile.absolutePath,
-                    backend = backend,
-                    maxNumTokens = tuning.llmMaxTokens,
-                    cacheDir = cacheDir.absolutePath,
-                    speculativeDecodingConfig = if (useMtp) {
-                        com.google.ai.edge.litertlm.SpeculativeDecodingConfig(
-                            mode = com.google.ai.edge.litertlm.SpeculativeDecodingMode.ADAPTIVE,
-                        )
-                    } else null,
-                ),
-            )
-            try {
-                candidate.initialize()
-                if (isGpu) gpuHealth.markGpuInitSucceeded(modelFile.absolutePath)
-                candidate
-            } catch (t: Throwable) {
-                if (isGpu) gpuHealth.markGpuInitFailed()
-                if (candidate.isInitialized()) runCatching { candidate.close() }
-                throw t
-            }
-        }.onFailure { e ->
-            if (e is kotlinx.coroutines.CancellationException) throw e
-            if (useMtp) mtpFailedModels += modelFile.absolutePath
-            val msg = e.message?.replace('\n', ' ')?.take(120).orEmpty()
-            com.substream.browser.model.AiTrace.log("LLM_INIT", "$tag failed (${e.javaClass.simpleName}: $msg)")
-        }
-
-        fun tryGpuChain(): Pair<Engine, String>? {
-            if (gpuHealth.shouldForceCpu(modelFile.absolutePath)) {
-                com.substream.browser.model.AiTrace.log("LLM_INIT", "GPU skipped (previous native crash marker -> CPU safe mode)")
-                return null
-            }
-            if (allowMtp) {
-                tryInit("GPU+MTP", Backend.GPU(), useMtp = true).getOrNull()?.let {
-                    return it to "GPU (OpenCL + MTP)"
-                }
-            }
-            tryInit("GPU", Backend.GPU(), useMtp = false).getOrNull()?.let {
-                return it to "GPU (OpenCL)"
-            }
-            return null
-        }
-
-        val initStartNs = System.nanoTime()
-        val (initialized, label) = when (tuning.llmBackend) {
-            com.substream.browser.ai.LlmBackendPref.CPU_ONLY ->
-                tryInit("CPU", Backend.CPU(), useMtp = false).getOrThrow() to "CPU (XNNPACK)"
-            com.substream.browser.ai.LlmBackendPref.GPU_ONLY ->
-                tryGpuChain() ?: error("GPU initialization failed for ${modelFile.name}")
-            com.substream.browser.ai.LlmBackendPref.NPU -> {
-                tryInit("NPU", Backend.NPU(appContext.applicationInfo.nativeLibraryDir), useMtp = false)
-                    .getOrNull()?.let { it to "NPU" }
-                    ?: tryGpuChain()
-                    ?: (tryInit("CPU", Backend.CPU(), useMtp = false).getOrThrow() to "CPU (XNNPACK)")
-            }
-            com.substream.browser.ai.LlmBackendPref.AUTO -> {
-                tryGpuChain()
-                    ?: (tryInit("CPU", Backend.CPU(), useMtp = false).getOrThrow() to "CPU (XNNPACK)")
-            }
-        }
-        val initMs = (System.nanoTime() - initStartNs) / 1_000_000L
-        com.substream.browser.model.AiTrace.log("LLM_INIT", "ready backend=$label initMs=$initMs")
-        com.substream.browser.model.AiTrace.recordLlmReady(modelFile.name, label)
-        activeBackendLabel = label
-        engine = initialized
-        engineEpoch++
-        loadedModelKey = modelKey
-        initialized
     }
 
     /** Result of a live diagnostic benchmark run from Settings -> On-Device AI Models or Debug Lab. */
@@ -295,11 +208,15 @@ class LocalLlmTranslator(
         val langName = TargetLanguage.supported.firstOrNull { it.code == targetLangCode }?.displayName ?: targetLangCode
         val prevClean = contextLines.map { it.trim() }.filter { it.isNotEmpty() }.take(tuning.llmContextLines.coerceIn(0, 5))
         val userPrompt = buildPrompt(clean, prevClean, langName, "", tuning.llmSystemPrompt, targetLangCode)
-        val maxOut = (clean.size * 55 + (if (tuning.enableThinking) tuning.thinkingBudgetTokens else 0) + 64)
-            .coerceAtMost((tuning.llmMaxTokens - 128).coerceAtLeast(160))
+        val maxOut = com.substream.browser.player.AdaptiveBudgets.llmBatchOutputTokens(
+            batchChars = clean.sumOf { it.length },
+            lineCount = clean.size,
+            thinkingBudget = if (tuning.enableThinking) tuning.thinkingBudgetTokens else 0,
+            modelMaxTokens = tuning.llmMaxTokens,
+        )
         val paramsStr = "preset=${tuning.preset.label} | backend=${tuning.llmBackend.name} | maxTok=${tuning.llmMaxTokens} | maxOut=$maxOut | " +
             "temp=${tuning.llmTemperature} | topK=${tuning.llmTopK} | topP=${tuning.llmTopP} | think=${tuning.enableThinking} (${tuning.thinkingBudgetTokens}) | " +
-            "mtp=${tuning.enableMtpSpeculative} | ctxLines=${prevClean.size} | repPen=1.15 | ngram=4"
+            "mtp=${tuning.enableMtpSpeculative} | ctxLines=${prevClean.size} | repPen=1.05 | ngram=4"
 
         val startNs = System.nanoTime()
         runCatching {
@@ -314,28 +231,9 @@ class LocalLlmTranslator(
                 thinkingTokenBudget = tuning.thinkingBudgetTokens,
             )
 
-            var rawMsg = ""
-            val parsed = inferMutex.withLock {
-                val eng = ensureEngine()
-                com.substream.browser.model.AiTrace.setLlmState(com.substream.browser.model.AiRunState.ACTIVE)
-                try {
-                    eng.createConversation(ConversationConfig(samplerConfig = sampler)).use { conv ->
-                        val msg = conv.sendMessage(
-                            text = userPrompt,
-                            repetitionPenaltyConfig = com.google.ai.edge.litertlm.RepetitionPenaltyConfig(1.15f, 0.20f, 0.20f, 64),
-                            noRepeatNgramConfig = com.google.ai.edge.litertlm.NoRepeatNgramConfig(4, 64),
-                            maxOutputToken = maxOut,
-                            thinkingConfig = thinkCfg,
-                        )
-                        rawMsg = msg.toString()
-                        parseNumberedReply(stripThink(rawMsg), clean.size, targetLangCode)
-                    }
-                } finally {
-                    com.substream.browser.model.AiTrace.setLlmState(com.substream.browser.model.AiRunState.ON_HOLD)
-                }
-            }
+            val rawMsg = runInferTurn(userPrompt, sampler, maxOut, thinkCfg)
+            val parsed = parseNumberedReply(stripThink(rawMsg), clean.size, targetLangCode)
             val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
-            com.substream.browser.model.AiTrace.recordLlmWindow(parsed.size == clean.size, elapsedMs, tuning.enableThinking)
             val outLines = clean.indices.map { i -> parsed[i + 1] ?: "(unaligned)" }
             LlmTestResult(
                 backend = activeBackendLabel,
@@ -378,6 +276,7 @@ class LocalLlmTranslator(
         val sys = customSystemPrompt.trim().replace("{lang}", langName)
         if (sys.isNotEmpty()) appendLine(sys)
         append("Translate ONLY the numbered lines under [LINES] into $langName. ")
+        append("Preserve all numbers and proper nouns accurately; translate idioms naturally, not literally; keep neutral/masculine singular unless gender is explicit in that line. ")
         append("Keep the exact [1], [2], ... numbers and output ONLY the translations.\n")
         if (targetLangCode.equals("ar", ignoreCase = true)) {
             append("ترجم السطور المرقمة تحت [LINES] فقط إلى اللغة العربية الفصحى بدون ترجمة سياق المشهد السابق وبدون أي كلمات صينية أو إنجليزية.\n")
@@ -421,10 +320,11 @@ class LocalLlmTranslator(
             val delta = startMs - priorityTimeMs
             if (delta >= -5000L) delta else Long.MAX_VALUE / 2 + startMs
         }
-        // Playhead-first micro-batching: translate the first 2-4 immediate cues first for instant Time-to-First-Subtitle.
+        // Playhead-first micro-batching: emit microSize first, then re-chunk the tail evenly (3, 4, 4...)
+        val winSize = tuning.llmWindowSize.coerceIn(2, 10)
         val prioritizedWindows = if (rawPrioritized.isNotEmpty() && rawPrioritized.first().size > microSize) {
-            val first = rawPrioritized.first()
-            listOf(first.take(microSize), first.drop(microSize)) + rawPrioritized.drop(1)
+            val ordered = rawPrioritized.flatten()
+            listOf(ordered.take(microSize)) + ordered.drop(microSize).chunked(winSize)
         } else rawPrioritized
 
         val glossaryNote = if (glossary.isNotEmpty()) {
@@ -455,54 +355,26 @@ class LocalLlmTranslator(
 
             val windowStartNs = System.nanoTime()
             val parsedMap = runCatching {
-                inferMutex.withLock {
-                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                    val eng = ensureEngine()
-                    com.substream.browser.model.AiTrace.setLlmState(com.substream.browser.model.AiRunState.ACTIVE)
-                    try {
-                        eng.createConversation(ConversationConfig(samplerConfig = sampler)).use { conv ->
-                            // AI-NOTE: Honors user's Deep Thinking toggle + token budget + SamplerConfig from Settings -> AI Tuning.
-                            val thinkCfg = com.google.ai.edge.litertlm.ThinkingConfig(
-                                enableThinking = tuning.enableThinking,
-                                thinkingTokenBudget = tuning.thinkingBudgetTokens,
-                            )
-                            val maxOut = (window.size * 55 + (if (tuning.enableThinking) tuning.thinkingBudgetTokens else 0) + 64)
-                                .coerceAtMost((tuning.llmMaxTokens - 128).coerceAtLeast(160))
-                            val msg = conv.sendMessage(
-                                text = userPrompt,
-                                repetitionPenaltyConfig = com.google.ai.edge.litertlm.RepetitionPenaltyConfig(
-                                    repetitionPenalty = 1.15f,
-                                    presencePenalty = 0.20f,
-                                    frequencyPenalty = 0.20f,
-                                    windowSize = 64,
-                                ),
-                                noRepeatNgramConfig = com.google.ai.edge.litertlm.NoRepeatNgramConfig(
-                                    noRepeatNgramSize = 4,
-                                    windowSize = 64,
-                                ),
-                                maxOutputToken = maxOut,
-                                thinkingConfig = thinkCfg,
-                            )
-                            val elapsedMs = (System.nanoTime() - windowStartNs) / 1_000_000L
-                            val rawReply = stripThink(msg.toString())
-                            parseNumberedReply(rawReply, window.size, targetLangCode).also {
-                                val ok = it.size == window.size
-                                com.substream.browser.model.AiTrace.recordLlmWindow(ok, elapsedMs, tuning.enableThinking)
-                                if (!ok) {
-                                    com.substream.browser.model.AiTrace.log(
-                                        "LLM_WINDOW",
-                                        "parsed ${it.size}/${window.size} ms=${elapsedMs} len=${rawReply.length} think=${tuning.enableThinking} head=${rawReply.replace('\n', ' ').take(60)}",
-                                    )
-                                } else {
-                                    com.substream.browser.model.AiTrace.log("LLM_WINDOW", "ok ${it.size}/${window.size} ms=${elapsedMs} think=${tuning.enableThinking}")
-                                }
-                            }
-                        }
-                    } finally {
-                        if (com.substream.browser.model.AiTrace.snapshot.value.llmState == com.substream.browser.model.AiRunState.ACTIVE) {
-                            com.substream.browser.model.AiTrace.setLlmState(com.substream.browser.model.AiRunState.ON_HOLD)
-                        }
-                    }
+                val thinkCfg = com.google.ai.edge.litertlm.ThinkingConfig(
+                    enableThinking = tuning.enableThinking,
+                    thinkingTokenBudget = tuning.thinkingBudgetTokens,
+                )
+                val maxOut = com.substream.browser.player.AdaptiveBudgets.llmBatchOutputTokens(
+                    batchChars = windowLines.sumOf { it.length },
+                    lineCount = window.size,
+                    thinkingBudget = if (tuning.enableThinking) tuning.thinkingBudgetTokens else 0,
+                    modelMaxTokens = tuning.llmMaxTokens,
+                )
+                val (msgStr, elapsedMs) = runInferTurnTimed(userPrompt, sampler, maxOut, thinkCfg)
+                val rawReply = stripThink(msgStr)
+                if (kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive == false) {
+                    com.substream.browser.model.AiTrace.log("LLM_WINDOW_DISCARDED", "stale_cancelled ms=$elapsedMs"); emptyMap()
+                } else parseNumberedReply(rawReply, window.size, targetLangCode).also {
+                    val ok = it.size == window.size
+                    com.substream.browser.model.AiTrace.recordLlmWindow(ok, elapsedMs, tuning.enableThinking)
+                    val logMsg = if (ok) "ok ${it.size}/${window.size} ms=$elapsedMs think=${tuning.enableThinking}"
+                    else "parsed ${it.size}/${window.size} ms=$elapsedMs len=${rawReply.length} think=${tuning.enableThinking} head=${rawReply.replace('\n', ' ').take(60)}"
+                    com.substream.browser.model.AiTrace.log("LLM_WINDOW", logMsg, durMs = elapsedMs)
                 }
             }.getOrElse { e ->
                 if (e is kotlinx.coroutines.CancellationException) throw e
@@ -538,28 +410,8 @@ class LocalLlmTranslator(
     internal fun parseNumberedReply(reply: String, expectedCount: Int, targetLangCode: String = ""): Map<Int, String> =
         parseNumberedLines(reply, expectedCount, targetLangCode)
 
-    private fun closeEngineLocked() {
-        val e = engine
-        engine = null
-        loadedModelKey = null
-        warmedModelKey = null
-        activeBackendLabel = "Idle"
-        if (e != null && e.isInitialized()) {
-            runCatching { e.close() }
-        }
-    }
-
-    /** Epoch bumped whenever a new engine is loaded; a stale queued close() must not destroy a newer engine. */
-    @Volatile private var engineEpoch = 0
-
+    /** Consumer cleanup only: clears warmup marker; never evicts the shared [LlmEngineHolder]. */
     fun close() {
-        val epoch = engineEpoch
-        prewarmScope.launch {
-            inferMutex.withLock {
-                engineMutex.withLock {
-                    if (engineEpoch == epoch) closeEngineLocked()
-                }
-            }
-        }
+        warmedModelKey = null
     }
 }

@@ -109,6 +109,15 @@ internal class TorrentHttpServer {
         }
     }
 
+    fun unregisterIfMatch(key: String, entry: Entry) {
+        if (entries.remove(key, entry)) {
+            loggedOpenKeys.remove(key)
+            com.substream.browser.model.AiTrace.recordEvent("PRX", "HTTP_UNREGISTER", kv = "key=$key")
+            entry.pieceWaiters.values.forEach { list -> list.forEach { it.complete(false) } }
+            entry.pieceWaiters.clear()
+        }
+    }
+
     fun clear() {
         entries.values.forEach { entry ->
             entry.pieceWaiters.values.forEach { list -> list.forEach { it.complete(false) } }
@@ -174,7 +183,7 @@ internal class TorrentHttpServer {
             val end = if (parsedRange is RangeParseResult.Valid) parsedRange.endInclusive else total - 1L
             val isPartial = parsedRange is RangeParseResult.Valid
             // Wait for the initial requested piece BEFORE sending HTTP headers; return 503 Retry-After on timeout
-            if (method != "HEAD" && !waitForPiece(entry, start, min(65536L, end - start + 1L).toInt())) {
+            if (method != "HEAD" && !waitForPiece(pathKey, entry, start, min(65536L, end - start + 1L).toInt())) {
                 com.substream.browser.model.AiTrace.log("TORRENT_HTTP_503", "key=$pathKey timeout start=$start")
                 out.write("HTTP/1.1 503 Service Unavailable\r\nRetry-After: 1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
                 out.flush()
@@ -190,6 +199,7 @@ internal class TorrentHttpServer {
                 append("Accept-Ranges: bytes\r\n")
                 append("Content-Length: $contentLen\r\n")
                 append("ETag: \"${pathKey}\"\r\n")
+                append("Cache-Control: no-store\r\n")
                 append("transferMode.dlna.org: Streaming\r\n")
                 append("contentFeatures.dlna.org: DLNA.ORG_OP=01;DLNA.ORG_CI=0\r\n")
                 if (isPartial) append("Content-Range: bytes $start-$end/$total\r\n")
@@ -211,17 +221,24 @@ internal class TorrentHttpServer {
             RandomAccessFile(entry.file, "r").use { raf ->
                 val buf = ByteArray(copyBufSize)
                 var pos = start
-                while (pos <= end && !s.isClosed) {
+                while (pos <= end && !s.isClosed && entries[pathKey] === entry) {
                     val toRead = min(buf.size.toLong(), end - pos + 1L).toInt()
-                    if (!waitForPiece(entry, pos, toRead)) {
-                        if (entry.handle.isValid) {
-                            com.substream.browser.model.AiTrace.log("TORRENT_HTTP_ERR", "key=$pathKey stream_timeout pos=$pos")
+                    if (!waitForPiece(pathKey, entry, pos, toRead)) {
+                        if (entry.handle.isValid && entries[pathKey] === entry) {
+                            val st = runCatching { entry.handle.status() }.getOrNull()
+                            val piece = runCatching { entry.torrentInfo.mapFile(entry.fileIndex, pos, 1).piece() }.getOrDefault(-1)
+                            val peers = st?.numPeers() ?: -1
+                            val dlKbps = (st?.downloadPayloadRate() ?: 0) / 1024
+                            com.substream.browser.model.AiTrace.log(
+                                "TORRENT_HTTP_ERR",
+                                "key=$pathKey stream_timeout pos=$pos piece=$piece peers=$peers dlKbps=$dlKbps",
+                            )
                         }
                         break
                     }
                     raf.seek(pos)
                     val n = raf.read(buf, 0, toRead)
-                    if (n <= 0) break
+                    if (n <= 0 || entries[pathKey] !== entry) break
                     out.write(buf, 0, n)
                     pos += n
                 }
@@ -230,7 +247,7 @@ internal class TorrentHttpServer {
         }
     }
 
-    private fun waitForPiece(entry: Entry, pos: Long, len: Int): Boolean {
+    private fun waitForPiece(pathKey: String, entry: Entry, pos: Long, len: Int): Boolean {
         val h = entry.handle
         if (!h.isValid) return false
         if (runCatching { h.status().isFinished }.getOrDefault(false)) return true
@@ -244,7 +261,7 @@ internal class TorrentHttpServer {
             }
         }
         val deadlineMs = System.currentTimeMillis() + PIECE_WAIT_TIMEOUT_MS
-        while (h.isValid) {
+        while (h.isValid && entries[pathKey] === entry) {
             var missingPiece = -1
             for (p in startPiece..endPiece) {
                 if (!runCatching { h.havePiece(p) }.getOrDefault(false)) {
@@ -262,7 +279,7 @@ internal class TorrentHttpServer {
                 if (entry.pieceWaiters[missingPiece] !== list) continue // list was cleared/detached: re-register, avoid missed wakeup
                 if (runCatching { h.havePiece(missingPiece) }.getOrDefault(false)) continue
                 val woke = runCatching { fut.get(remaining, TimeUnit.MILLISECONDS) }.getOrDefault(false)
-                if (!woke && !entries.containsValue(entry)) return false
+                if (!woke && entries[pathKey] !== entry) return false
             } finally {
                 list.remove(fut)
             }

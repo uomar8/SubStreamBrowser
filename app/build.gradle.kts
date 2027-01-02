@@ -13,8 +13,8 @@ android {
         minSdk = 26
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         targetSdk = 36
-        versionCode = 147
-        versionName = "2.7.6"
+        versionCode = 148
+        versionName = "2.8.0"
 
         ndk {
             // Single modern arm64-v8a ABI cuts APK size nearly in half for real Android phones
@@ -48,6 +48,18 @@ android {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
     }
+
+    testOptions {
+        unitTests {
+            isIncludeAndroidResources = true
+            all {
+                it.systemProperty(
+                    "robolectric.dependency.repo.url",
+                    "https://maven-central.storage-download.googleapis.com/maven2/",
+                )
+            }
+        }
+    }
 }
 
 kotlin {
@@ -60,7 +72,9 @@ kotlin {
 }
 
 dependencies {
+    implementation(project(":core"))
     testImplementation(libs.junit)
+    testImplementation(libs.robolectric)
     // AI-NOTE: instrumented smoke tests (src/androidTest) — run on an emulator/device via scripts/smoke_test.sh
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
@@ -91,11 +105,13 @@ dependencies {
     implementation(libs.media3.ui.compose)
     implementation(libs.media3.common.ktx)
     implementation(libs.media3.session)
+    implementation(libs.media3.cast)
     implementation(libs.media3.ffmpeg.decoder)
 
     // On-Device Offline AI Translation (Google ML Kit ~30MB packs + LiteRT-LM 0.21.0)
     implementation(libs.mlkit.translate)
     implementation(libs.mlkit.text.recognition)
+    implementation(libs.gms.media.enhancement)
     implementation(libs.litertlm.android)
 
     // On-Device Offline Voice-to-Subtitle (whisper.cpp prebuilt arm64-v8a AAR, 99 languages)

@@ -97,6 +97,8 @@ internal fun BoxScope.PlayerOverlayHud(
     durationMs: Long,
     playbackSpeed: Float,
     onSeekFeedback: (String) -> Unit,
+    onTogglePlayPause: (() -> Unit)? = null,
+    uiSnapshotProvider: (() -> com.substream.browser.model.AiTrace.UiControlSnapshot)? = null,
 ) {
     if (isScreenLocked && isFullscreen && !isInPipMode) {
         IconButton(
@@ -243,7 +245,11 @@ internal fun BoxScope.PlayerOverlayHud(
             IconButton(onClick = onEnterPip) {
                 Icon(Icons.Default.PictureInPictureAlt, contentDescription = "Picture-in-Picture", tint = Color.White)
             }
-            IconButton(onClick = { onToggleFullscreen(!isFullscreen) }) {
+            IconButton(onClick = {
+                val target = !isFullscreen
+                com.substream.browser.model.AiTrace.recordEvent("UI", "NAV", kv = "from=${if (isFullscreen) "FULLSCREEN" else "PLAYER"} to=${if (target) "FULLSCREEN" else "PLAYER"}")
+                onToggleFullscreen(target)
+            }) {
                 Icon(
                     imageVector = if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
                     contentDescription = "Fullscreen",
@@ -292,7 +298,11 @@ internal fun BoxScope.PlayerOverlayHud(
                     IconButton(onClick = { exoPlayer.seekTo((exoPlayer.currentPosition - 10_000).coerceAtLeast(0)) }) {
                         Icon(Icons.Default.Replay10, contentDescription = "Back 10s", tint = Color.White)
                     }
-                    IconButton(onClick = { playerEngine.togglePlayPause() }) {
+                    IconButton(onClick = {
+                        val run = { onTogglePlayPause?.invoke() ?: playerEngine.togglePlayPause() }
+                        val snap = uiSnapshotProvider
+                        if (snap != null) com.substream.browser.model.AiTrace.traceUiClick("hud_play", snap, run) else run()
+                    }) {
                         Icon(
                             imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                             contentDescription = "Play/Pause",

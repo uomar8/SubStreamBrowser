@@ -241,10 +241,10 @@ fun AiTuningSection(aiModelManager: AiModelManager) {
                 TuningSlider("Audio Chunk Size", "${cfg.whisperWindowSec}s", cfg.whisperWindowSec.toFloat(), 5f..25f) { v ->
                     aiModelManager.tuning.update { it.copy(whisperWindowSec = v.roundToInt()) }
                 }
-                TuningSlider("Pre-Buffer Before Play", "${cfg.whisperPreBufferSec}s", cfg.whisperPreBufferSec.toFloat(), 5f..60f) { v ->
+                TuningSlider("Pre-Buffer Before Play", "${cfg.whisperPreBufferSec}s", cfg.whisperPreBufferSec.toFloat(), 5f..120f) { v ->
                     aiModelManager.tuning.update { it.copy(whisperPreBufferSec = v.roundToInt()) }
                 }
-                TuningSlider("Max Buffer Ahead", "${cfg.whisperMaxLeadSec}s", cfg.whisperMaxLeadSec.toFloat(), 30f..240f) { v ->
+                TuningSlider("Max Buffer Ahead", "${cfg.whisperMaxLeadSec}s", cfg.whisperMaxLeadSec.toFloat(), 30f..600f) { v ->
                     aiModelManager.tuning.update { it.copy(whisperMaxLeadSec = (v.roundToInt() / 10) * 10) }
                 }
                 TuningSlider("Silence Skip Threshold", "RMS ${cfg.whisperSilenceRms}", cfg.whisperSilenceRms.toFloat(), 20f..200f) { v ->

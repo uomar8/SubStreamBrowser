@@ -142,7 +142,7 @@ internal fun PlayerQualitySheet(
     exoPlayer: androidx.media3.exoplayer.ExoPlayer,
     onDismiss: () -> Unit,
 ) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    AdaptiveSheetContainer(onDismiss = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -190,7 +190,7 @@ internal fun PlayerQualitySheet(
 
                         Card(
                             colors = CardDefaults.cardColors(
-                                containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                                containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -230,7 +230,7 @@ internal fun PlayerQualitySheet(
                         val label = listOf(lang, codec).filter { it.isNotBlank() }.joinToString(" · ")
                         Card(
                             colors = CardDefaults.cardColors(
-                                containerColor = if (group.isTrackSelected(i)) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                                containerColor = if (group.isTrackSelected(i)) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()

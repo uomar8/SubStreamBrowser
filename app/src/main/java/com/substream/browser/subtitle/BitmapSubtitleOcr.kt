@@ -152,6 +152,10 @@ class BitmapSubtitleOcr(
                 previewBitmap = null,
                 error = "${e.javaClass.simpleName}: ${e.message?.take(120)}",
             )
+        } finally {
+            if (processed != null && processed !== bitmap && !processed.isRecycled) {
+                processed.recycle()
+            }
         }
     }
 
@@ -186,8 +190,11 @@ class BitmapSubtitleOcr(
 
     private fun preprocessBitmap(src: Bitmap, cfg: OcrTuningConfig): Bitmap {
         var cur = cropTransparentMargins(src)
-        val scaled = if (cfg.upscaleSmallBitmaps && cur.height in 1..59) {
-            Bitmap.createScaledBitmap(cur, (cur.width * 2).coerceAtMost(cfg.maxImageWidthPx), cur.height * 2, true)
+        val scaled = if (cfg.upscaleSmallBitmaps && cur.width in 1 until cfg.maxImageWidthPx && cur.height in 1..180) {
+            val targetW = (cur.width * 2).coerceAtMost(cfg.maxImageWidthPx)
+            val scale = targetW.toFloat() / cur.width.toFloat()
+            val targetH = (cur.height * scale).roundToInt().coerceAtLeast(1)
+            Bitmap.createScaledBitmap(cur, targetW, targetH, true)
         } else if (cur.width > cfg.maxImageWidthPx) {
             val scale = cfg.maxImageWidthPx.toFloat() / cur.width.toFloat()
             val h = (cur.height * scale).roundToInt().coerceAtLeast(1)

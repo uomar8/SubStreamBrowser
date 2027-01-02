@@ -68,7 +68,7 @@ internal fun PlayerAdaptiveBufferEffect(
                     isTranslating = coordNow.isTranslating,
                     isWhisperActive = coordNow.asrEnabled,
                     hasCompanionAudio = !selectedVideo?.companionAudioUrl.isNullOrBlank(),
-                    maxBufferCapSec = tierCapSec,
+                    maxBufferCapSec = minOf(tierCapSec, settings.bufferTargetSec.coerceAtLeast(45)),
                 ),
             )
             playerEngine.updateBufferConfig(
@@ -84,7 +84,8 @@ internal fun PlayerAdaptiveBufferEffect(
                 val isLocal = vidUrl.startsWith("file://") || vidUrl.startsWith("content://")
                 val needsBuf = !isLocal && snap.bufferedAheadMs < 3_000L && snap.durationMs > 15_000L
                 val needsTrans = coordNow.isTranslating && snap.cues.firstOrNull { snap.currentPosMs in it.startMs..it.endMs }?.translatedText.isNullOrBlank()
-                val needsAsr = coordNow.asrEnabled && !coordinator.userForcedPlayUntilSeek && (aiSnap.whisperState == AiRunState.LOADING || coordinator.isWhisperInitialBuffering())
+                val needsAsr = coordNow.asrEnabled && !coordinator.userForcedPlayUntilSeek &&
+                    (aiSnap.whisperState == AiRunState.LOADING || aiSnap.llmState == AiRunState.LOADING || coordinator.isWhisperInitialBuffering())
                 val resumeBufMs = maxOf(8_000L, rec.resumeThresholdSec * 1000L)
                 if ((needsBuf || needsTrans || needsAsr) && playerEngine.exoPlayer.isPlaying) {
                     onAutoPausedChange(true)

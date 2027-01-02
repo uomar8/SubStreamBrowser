@@ -5,19 +5,23 @@ import org.junit.Test
 import java.io.File
 
 /**
- * AI-NOTE: Enforces layering so features added by any AI/human do not turn into spaghetti.
+ * Enforces layering across both :app and pure-Kotlin :core modules:
+ *   :core                  -> ZERO android or androidx imports
  *   model, config, ai      -> import NO other app package
  *   subtitle               -> may import only model, ai
  *   data                   -> may import only model, config, subtitle
  *   non-UI packages        -> no Compose
  *   GeckoView              -> only in browser/
- * If a rule must change, update docs/adr/ with the reason AND this test in the same commit.
  */
 class ArchitectureBoundaryTest {
-    private val root = File("src/main/java/com/substream/browser")
+    private val appRoot = File("src/main/java/com/substream/browser")
+    private val coreRoot = File("../core/src/main/kotlin/com/substream/browser")
     private val importRe = Regex("""^import com\.substream\.browser\.([a-z]+)\.""", RegexOption.MULTILINE)
 
-    private fun ktFiles(pkg: String) = File(root, pkg).walkTopDown().filter { it.extension == "kt" }.toList()
+    private fun ktFiles(pkg: String): List<File> =
+        listOf(File(appRoot, pkg), File(coreRoot, pkg))
+            .filter { it.isDirectory }
+            .flatMap { it.walkTopDown().filter { f -> f.extension == "kt" }.toList() }
 
     private fun checkOnlyImports(pkg: String, allowed: Set<String>) {
         val violations = ktFiles(pkg).flatMap { f ->
@@ -27,7 +31,18 @@ class ArchitectureBoundaryTest {
         assertTrue("Package '$pkg' may only import $allowed but: $violations", violations.isEmpty())
     }
 
-    @Test fun sourceRootExists() = assertTrue("run from :app dir", root.isDirectory)
+    @Test fun sourceRootsExist() {
+        assertTrue("run from :app dir", appRoot.isDirectory)
+        assertTrue(":core source root missing", coreRoot.isDirectory)
+    }
+
+    @Test fun core_hasNoAndroidImports() {
+        val bad = coreRoot.walkTopDown().filter { it.extension == "kt" }
+            .filter { Regex("""^\s*import\s+(android\.|androidx\.)""", RegexOption.MULTILINE).containsMatchIn(it.readText()) }
+            .map { it.name }.toList()
+        assertTrue("Android imports found in pure-Kotlin :core: $bad", bad.isEmpty())
+    }
+
     @Test fun model_isLeaf() = checkOnlyImports("model", emptySet())
     @Test fun config_isLeaf() = checkOnlyImports("config", emptySet())
     @Test fun ai_isLeaf() = checkOnlyImports("ai", emptySet())
@@ -41,8 +56,60 @@ class ArchitectureBoundaryTest {
     }
 
     @Test fun geckoView_onlyInBrowserPackage() {
-        val bad = root.walkTopDown().filter { it.extension == "kt" && it.parentFile?.name != "browser" }
-            .filter { "org.mozilla.geckoview" in it.readText() }.map { it.name }.toList()
+        val bad = listOf(appRoot, coreRoot).flatMap { r ->
+            r.walkTopDown().filter { it.extension == "kt" && it.parentFile?.name != "browser" }
+                .filter { "org.mozilla.geckoview" in it.readText() }.map { it.name }.toList()
+        }
         assertTrue("GeckoView used outside browser/: $bad", bad.isEmpty())
+    }
+
+    @Test fun singleLiteRtLmOwner_onlyInHolder() {
+        val bad = appRoot.walkTopDown()
+            .filter { it.extension == "kt" && it.name != "LlmEngineHolder.kt" }
+            .filter { f ->
+                val text = f.readText()
+                "import com.google.ai.edge.litertlm.Engine" in text || "EngineConfig(" in text
+            }
+            .map { it.name }
+            .toList()
+        assertTrue("LiteRT-LM Engine/EngineConfig must only live in LlmEngineHolder.kt: $bad", bad.isEmpty())
+    }
+
+    @Test fun noConsumerEviction_inLlmConsumers() {
+        val consumers = setOf("LocalLlmTranslator.kt", "DirectAudioProEngine.kt", "DirectAudioBenchmark.kt")
+        val bad = appRoot.walkTopDown()
+            .filter { it.extension == "kt" && it.name in consumers }
+            .filter { f ->
+                val text = f.readText()
+                ".evictNow(" in text || ".requestEvictAsync(" in text
+            }
+            .map { it.name }
+            .toList()
+        assertTrue("LLM consumers must never evict the shared LlmEngineHolder: $bad", bad.isEmpty())
+    }
+
+    @Test fun gpuGuardAndLifecycleMilestones_areWired() {
+        val allMain = appRoot.walkTopDown().filter { it.extension == "kt" }.joinToString("\n") { it.readText() }
+        assertTrue("recoverIncompleteGpuInit() must have a live caller", "recoverIncompleteGpuInit()" in allMain)
+        assertTrue("markGpuInitStarted( must have a live caller", "markGpuInitStarted(" in allMain)
+        assertTrue("after_player_ready milestone must have a live caller", "\"after_player_ready\"" in allMain)
+        assertTrue("Tier1DspGate.canSkipNeuralVad( must have a live caller", "canSkipNeuralVad(" in allMain)
+        assertTrue("ThermalGovernor.shouldSleep( must have a live caller", "shouldSleep(" in allMain)
+        assertTrue("GeckoTabLifecycle.shouldAutoRecoverCrash( must have a live caller", "shouldAutoRecoverCrash(" in allMain)
+    }
+
+    @Test fun overlays_doNotSwallowVideoControlsTaps() {
+        val dualSub = File(appRoot, "player/DualSubtitleOverlay.kt").readText()
+        assertTrue("DualSubtitleOverlay must not attach clickable", ".clickable" !in dualSub && ".combinedClickable" !in dualSub)
+        assertTrue("DualSubtitleOverlay must not attach pointerInput", ".pointerInput" !in dualSub)
+        val debugHud = File(appRoot, "player/VideoDebugHud.kt").readText()
+        assertTrue("VideoDebugHud must not attach pointerInput", ".pointerInput" !in debugHud)
+    }
+
+    @Test fun debugDumpReceiver_notInMainSourceSet() {
+        val bad = appRoot.walkTopDown().filter { it.extension == "kt" }
+            .filter { "DebugReportDumpReceiver" in it.readText() }
+            .map { it.name }.toList()
+        assertTrue("DebugReportDumpReceiver must live strictly under app/src/debug/: $bad", bad.isEmpty())
     }
 }

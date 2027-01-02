@@ -263,6 +263,7 @@ fun PlayerStreamActionBar(
         val llmDotColor = when (dotStatus) {
             TranslationDotStatus.READY -> Color(0xFF22C55E)
             TranslationDotStatus.BUSY -> Color(0xFFF59E0B)
+            TranslationDotStatus.IDLE -> Color(0xFF94A3B8)
             TranslationDotStatus.UNAVAILABLE -> Color(0xFFEF4444)
         }
         Button(

@@ -177,7 +177,7 @@ internal fun PlayerSubtitleListTab(
                             containerColor = when {
                                 isCurrent -> Color(0xFF2B2410)
                                 isRecent -> MaterialTheme.colorScheme.secondaryContainer
-                                else -> MaterialTheme.colorScheme.surfaceVariant
+                                else -> MaterialTheme.colorScheme.surfaceContainer
                             },
                         ),
                         border = when {
@@ -257,9 +257,10 @@ internal fun PlayerSubtitleListTab(
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = if (isCurrent) Color.White else MaterialTheme.colorScheme.onSurface,
                             )
-                            if (!cue.translatedText.isNullOrBlank()) {
+                            val translatedText = cue.translatedText
+                            if (!translatedText.isNullOrBlank()) {
                                 Text(
-                                    text = cue.translatedText,
+                                    text = translatedText,
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.SemiBold,
                                     color = if (isCurrent) Color(0xFFFDE047) else MaterialTheme.colorScheme.primary,

@@ -170,6 +170,7 @@ internal fun DebugAiLabCard(targetLangCode: String) {
                                         res.outputs.forEachIndexed { i, s -> appendLine("  [${i + 1}] $s") }
                                     }
                                 }.trimEnd()
+                                AiTrace.recordEvent("LM", "LLM_LAB", durMs = res.elapsedMs, kv = "aligned=${res.alignedCount}/${res.totalCount},err=${res.error != null}")
                                 AiTrace.debugEnabled = prev
                                 llmBusy = false
                             }
@@ -223,6 +224,14 @@ internal fun DebugAiLabCard(targetLangCode: String) {
                                 )
                                 whisperResult = res
                                 AiTrace.lastWhisperLabReport = formatWhisperLabReport(res)
+                                val rtf = if (res.durationMs > 0) res.processingMs.toFloat() / res.durationMs else 0f
+                                val wKv = "audioMs=${res.durationMs},rtf=${String.format(Locale.US, "%.2f", rtf)},cues=${res.cleanedCues.size}"
+                                AiTrace.log("WHISPER_LAB", wKv, durMs = res.processingMs)
+                                if (AiTrace.snapshot.value.whisperState != com.substream.browser.model.AiRunState.ACTIVE &&
+                                    !container.playerCoordinator.uiState.value.asrEnabled
+                                ) {
+                                    whisper.release()
+                                }
                                 AiTrace.debugEnabled = prev
                                 whisperBusy = false
                             }
@@ -253,6 +262,11 @@ internal fun DebugAiLabCard(targetLangCode: String) {
                                     }
                                     whisperResult = res
                                     AiTrace.lastWhisperLabReport = formatWhisperLabReport(res)
+                                    if (AiTrace.snapshot.value.whisperState != com.substream.browser.model.AiRunState.ACTIVE &&
+                                        !container.playerCoordinator.uiState.value.asrEnabled
+                                    ) {
+                                        whisper.release()
+                                    }
                                     AiTrace.debugEnabled = prev
                                     whisperBusy = false
                                 }
